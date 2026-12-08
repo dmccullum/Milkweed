@@ -81,6 +81,7 @@ nonisolated final class LiveDecoration: NSObject, Sendable {
 /// A grid table row's cell text, copied from the styled row before it was hidden.
 nonisolated struct TableCells: Hashable, @unchecked Sendable {
     var strings: [NSAttributedString]
+    var starts: [Int]
     var ends: [Int]
 }
 
@@ -144,6 +145,8 @@ final class LiveTheme {
     /// Column widths the user set by dragging, by table (its header text): each column but the last, as a
     /// fraction of the width the table may use. The last column takes what's left. View-only, never in the file.
     var tableWidths: [String: [CGFloat]] = [:]
+    /// The table row whose cell is being edited in place, and the height its field needs.
+    var editingRow: (location: Int, height: CGFloat)?
     let listStep: CGFloat
     let quoteStep: CGFloat
     let codePad: CGFloat
@@ -463,6 +466,7 @@ extension LiveStyler {
                     let rowFont = row.header ? theme.theme.bold : theme.theme.regular
                     let natural = LiveTheme.naturalHeight(rowFont)
                     var strings: [NSAttributedString] = []
+                    var cellStarts: [Int] = []
                     var ends: [Int] = []
                     var height = natural + max(0, theme.theme.lineHeight - natural)
                     for j in 0..<columns {
@@ -490,8 +494,11 @@ extension LiveStyler {
                         // TextKit 1 leaves the line spacing off the last line: add it back, as under one-line rows.
                         if string.length > 0 { height = max(height, TableCellText.height(string, width: widths[j]) + style.lineSpacing) }
                         strings.append(string)
+                        cellStarts.append((cell?.content.location ?? row.line.end) - row.line.location)
                         ends.append((cell?.content.end ?? row.line.end) - row.line.location)
                     }
+                    // The cell being edited in place: room for its field, which shows the cell's Markdown.
+                    if let editing = theme.editingRow, editing.location == lineRange.location { height = max(height, editing.height) }
                     storage.addAttributes([.font: theme.hiddenFont, .foregroundColor: NSColor.clear], range: lineRange)
                     storage.removeAttribute(.milkweedInlineCode, range: lineRange)
                     let paragraph = NSMutableParagraphStyle()
@@ -503,7 +510,7 @@ extension LiveStyler {
                     paragraph.lineSpacing = 0
                     storage.addAttribute(.paragraphStyle, value: paragraph, range: full)
                     storage.addAttribute(.milkweedDecoration, value: theme.tableDecoration(for: line, header: row.header, width: tableWidth, key: key, starts: starts, available: available,
-                                                                                            cells: TableCells(strings: strings, ends: ends), columnWidths: widths), range: full)
+                                                                                            cells: TableCells(strings: strings, starts: cellStarts, ends: ends), columnWidths: widths), range: full)
                 }
             }
         }
@@ -567,6 +574,18 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
               let textView = manager.textContainer?.textView as? MarkdownTextView else { return false }
         let location = content.offset(from: content.documentRange.location, to: rangeInElement.location)
         return MainActor.assumeIsolated { textView.copiedCodeLine == location }
+    }
+
+    /// The column of this row whose cell is being edited in place (its field draws the text), if any.
+    private var editingColumn: Int? {
+        guard decoration.tableCells != nil, let manager = textLayoutManager, let content = manager.textContentManager,
+              let textView = manager.textContainer?.textView as? MarkdownTextView else { return nil }
+        let location = content.offset(from: content.documentRange.location, to: rangeInElement.location)
+        nonisolated(unsafe) var column: Int?
+        MainActor.assumeIsolated {
+            if let cell = textView.editingCell, cell.row == location { column = cell.column }
+        }
+        return column
     }
 
     /// The column edge the pointer is over in this fragment's table, if any (the text view tracks it).
@@ -687,8 +706,9 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
             let left = point.x + columnX + d.textStart
             nonisolated(unsafe) let strings = cells.strings
             let starts = d.tableStarts, widths = d.tableColumnWidths
+            let skip = editingColumn
             MainActor.assumeIsolated {
-                for (j, string) in strings.enumerated() where j < starts.count && j < widths.count && string.length > 0 {
+                for (j, string) in strings.enumerated() where j < starts.count && j < widths.count && string.length > 0 && j != skip {
                     TableCellText.draw(string, at: CGPoint(x: left + starts[j], y: top), width: widths[j])
                 }
             }

@@ -18,6 +18,13 @@ public final class MarkdownTextView: NSTextView {
     var isTrackingMouse = false
     /// The code block line whose Copy button shows a tick, for 1.2 s after a copy.
     var copiedCodeLine: Int?
+    /// The table cell being edited in place: its row's start and its column.
+    var editingCell: (row: Int, column: Int)?
+
+    override public func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
+        super.textViewportLayoutControllerDidLayout(controller)
+        if editingCell != nil { editor?.repositionCellField() }
+    }
     /// The table column edge under the pointer (Live): its table's key and the column after it.
     var hoveredTableEdge: (key: String, column: Int)?
     var hoveredTableLocation: Int?
@@ -103,6 +110,11 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     public var onTableWidthsChange: (([String: [CGFloat]]) -> Void)?
     /// Constructs shown as typed after ⌘Z undid their conversion (node or prefix-marker ranges).
     var revealed = Set<TextSpan>()
+    /// The table cell being edited in place, if any.
+    var cellSession: TableCellSession?
+    /// Set while the caret is put beside a table on purpose, so it doesn't open a cell.
+    var keepCaretOutOfCells = false
+    var isPlacingField = false
     /// Syntax characters typed in Live that are still plain text (an unclosed `**`), dimmed until the caret leaves
     /// their line.
     var pending: [Int] = []
@@ -340,6 +352,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
 
     /// Styles the whole text: at once when it is short, otherwise the visible part now and the rest in chunks.
     private func styleAll() {
+        if let cellSession { endCellEdit(cellSession, caretAfterTable: false) }
         let length = storage.length
         styleJob += 1
         if length <= Self.chunkLength * 2 {
@@ -383,8 +396,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
             let range = Self.widenedToTables(range, tree: tree, length: storage.length, lineRange: lineRange)
             let selection = textView.selectedRange()
             let presentation = LivePresentation(tree: tree, text: storage.mutableString, range: TextSpan(range),
-                                                caret: selection.length == 0 ? selection.location : nil,
-                                                selection: TextSpan(selection), revealed: revealed,
+                                                caret: selection.length == 0 ? selection.location : nil, revealed: revealed,
                                                 typingLine: typingPrefixLine)
             storage.beginEditing()
             LiveStyler.apply(presentation, to: storage, range: range, theme: liveTheme, pending: pending)
@@ -477,6 +489,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
 
     public func textViewDidChangeSelection(_ notification: Notification) {
         caretMoved()
+        openCellAtCaret()
         onSelectionChange?(textView.selectedRange().location)
     }
 

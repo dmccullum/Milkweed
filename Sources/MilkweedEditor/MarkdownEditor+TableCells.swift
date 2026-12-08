@@ -1,0 +1,248 @@
+import AppKit
+import MilkweedCore
+
+/// Editing table cells in place: a field over the cell writes each change into the document while the rest of
+/// the table stays a grid.
+extension MarkdownEditor {
+    /// A grid table row: where its line starts, and its fragment.
+    struct GridRow {
+        var location: Int
+        var fragment: LiveLayoutFragment
+        var cells: TableCells { fragment.decoration.tableCells! }
+    }
+
+    /// The grid row whose line holds `location`, if any.
+    func gridRow(at location: Int) -> GridRow? {
+        guard isLive, let textLayout = textView.textLayoutManager, location <= storage.length else { return nil }
+        let line = lineRange(NSRange(location: location, length: 0))
+        guard let target = contentStorage.location(contentStorage.documentRange.location, offsetBy: line.location) else { return nil }
+        var row: GridRow?
+        textLayout.enumerateTextLayoutFragments(from: target, options: [.ensuresLayout]) { fragment in
+            if let live = fragment as? LiveLayoutFragment, live.decoration.tableCells != nil,
+               contentStorage.offset(from: contentStorage.documentRange.location, to: live.rangeInElement.location) == line.location {
+                row = GridRow(location: line.location, fragment: live)
+            }
+            return false
+        }
+        return row
+    }
+
+    /// Every grid row of the table holding `location`, in order.
+    func gridRows(ofTableAt location: Int) -> [GridRow] {
+        guard let table = tableRange(containing: location) else { return [] }
+        var rows: [GridRow] = []
+        var line = table.location
+        while line < NSMaxRange(table) {
+            if let row = gridRow(at: line) { rows.append(row) }
+            let next = NSMaxRange(lineRange(NSRange(location: line, length: 0)))
+            guard next > line else { break }
+            line = next
+        }
+        return rows
+    }
+
+    /// Opens a field over a cell of the grid row at `row`. `caret` is an offset in the cell's text (nil: the end).
+    @discardableResult
+    func beginCellEdit(row location: Int, column: Int, caret: Int? = nil) -> Bool {
+        if let cellSession { endCellEdit(cellSession, caretAfterTable: false) }
+        guard let row = gridRow(at: location), column >= 0, column < row.cells.starts.count else { return false }
+        let range = NSRange(location: location + row.cells.starts[column], length: row.cells.ends[column] - row.cells.starts[column])
+        guard range.length >= 0, NSMaxRange(range) <= storage.length else { return false }
+        let session = TableCellSession(editor: self, row: location, column: column, header: row.fragment.decoration.tableHeader, range: range)
+        cellSession = session
+        textView.editingCell = (location, column)
+        textView.addSubview(session.field)
+        placeCellField(session)
+        textView.window?.makeFirstResponder(session.field)
+        let length = (session.field.string as NSString).length
+        session.field.setSelectedRange(NSRange(location: min(length, caret ?? length), length: 0))
+        return true
+    }
+
+    /// Writes the field's text over the cell's text in the document (no undo yet: the edit gets one step when it
+    /// ends).
+    func writeCell(_ session: TableCellSession, text: String) {
+        guard NSMaxRange(session.range) <= storage.length else { return }
+        storage.beginEditing()
+        storage.replaceCharacters(in: session.range, with: NSAttributedString(string: text, attributes: theme.base))
+        storage.endEditing()
+    }
+
+    /// Sizes the row for the field and puts the field over its cell.
+    func placeCellField(_ session: TableCellSession) {
+        guard let liveTheme, let row = gridRow(at: session.row) else { return }
+        let d = row.fragment.decoration
+        guard session.column < d.tableColumnWidths.count, session.column < d.tableStarts.count else { return }
+        let width = d.tableColumnWidths[session.column]
+        let height = session.height(for: width)
+        let needed = liveTheme.editingRow?.location != session.row || liveTheme.editingRow?.height != height
+        liveTheme.editingRow = (session.row, height)
+        flushRestyle()
+        if needed { redrawTable(at: session.row, restyle: true) }
+        repositionCellField()
+    }
+
+    /// Keeps the field over its cell when the layout moves (text above restyled, the window resized).
+    func repositionCellField() {
+        guard let session = cellSession, !isPlacingField else { return }
+        isPlacingField = true
+        defer { isPlacingField = false }
+        guard let fresh = gridRow(at: session.row), session.column < fresh.fragment.decoration.tableColumnWidths.count else { return }
+        let f = fresh.fragment.decoration
+        let padding = textView.textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
+        let origin = textView.textContainerOrigin
+        let top = fresh.fragment.layoutFragmentFrame.minY + (fresh.fragment.textLineFragments.first?.typographicBounds.minY ?? 0)
+        let columnWidth = f.tableColumnWidths[session.column]
+        let frame = CGRect(x: origin.x + padding + f.textStart + f.tableStarts[session.column], y: origin.y + top,
+                           width: columnWidth, height: session.height(for: columnWidth))
+        if session.field.frame != frame { session.field.frame = frame }
+    }
+
+    /// Ends the edit: removes the field, redraws the cell, and puts one undo step for the edit on the document.
+    func endCellEdit(_ session: TableCellSession, caretAfterTable: Bool, caret: Int? = nil) {
+        guard !session.finished else { return }
+        session.finished = true
+        let hadFocus = textView.window?.firstResponder === session.field
+        session.field.removeFromSuperview()
+        if cellSession === session { cellSession = nil }
+        textView.editingCell = nil
+        liveTheme?.editingRow = nil
+        redrawTable(at: session.row, restyle: true)
+
+        let final = session.range
+        let original = session.originalText
+        if (storage.string as NSString).substring(with: final) != original {
+            textView.breakUndoCoalescing()
+            textView.undoManager?.registerUndo(withTarget: self) { $0.replaceCell(final, with: original) }
+            textView.undoManager?.setActionName("Typing")
+        }
+        if caretAfterTable, let table = tableRange(containing: session.row) {
+            placeCaretBeside(table, after: true)
+        } else if let caret {
+            keepCaretOutOfCells = true
+            textView.setSelectedRange(NSRange(location: caret, length: 0))
+            keepCaretOutOfCells = false
+        }
+        if caretAfterTable || hadFocus && caret != nil { textView.window?.makeFirstResponder(textView) }
+    }
+
+    /// Undo and redo for an edit made in a cell: swaps the cell's text back and registers the reverse.
+    func replaceCell(_ range: NSRange, with text: String) {
+        if let cellSession { endCellEdit(cellSession, caretAfterTable: false) }
+        guard NSMaxRange(range) <= storage.length else { return }
+        let old = (storage.string as NSString).substring(with: range)
+        storage.beginEditing()
+        storage.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: theme.base))
+        storage.endEditing()
+        flushRestyle()
+        let new = NSRange(location: range.location, length: (text as NSString).length)
+        textView.undoManager?.registerUndo(withTarget: self) { $0.replaceCell(new, with: old) }
+        keepCaretOutOfCells = true
+        textView.setSelectedRange(NSRange(location: NSMaxRange(new), length: 0))
+        keepCaretOutOfCells = false
+    }
+
+    /// Puts the caret on the line after the table (or before it), not in a cell.
+    func placeCaretBeside(_ table: NSRange, after: Bool) {
+        var location: Int
+        if after {
+            location = NSMaxRange(table)
+            if location > 0, location == storage.length, (storage.string as NSString).character(at: location - 1) != 10 {
+                location = storage.length
+            }
+        } else {
+            location = max(0, table.location - 1)
+        }
+        keepCaretOutOfCells = true
+        textView.setSelectedRange(NSRange(location: min(location, storage.length), length: 0))
+        keepCaretOutOfCells = false
+    }
+
+    /// Tab, Shift-Tab and the arrows at a cell's ends: the next or previous cell, across rows; past the table's
+    /// ends, the line after or before it.
+    func moveCellEdit(from session: TableCellSession, by step: Int, caretAtEnd: Bool? = nil) {
+        let rows = gridRows(ofTableAt: session.row)
+        var cells: [(row: Int, column: Int)] = []
+        for row in rows { for j in 0..<row.cells.starts.count { cells.append((row.location, j)) } }
+        let index = cells.firstIndex { $0.row == session.row && $0.column == session.column } ?? 0
+        let target = index + step
+        endCellEdit(session, caretAfterTable: false)
+        guard target >= 0, target < cells.count else {
+            if let table = tableRange(containing: session.row) { placeCaretBeside(table, after: step > 0) }
+            textView.window?.makeFirstResponder(textView)
+            return
+        }
+        let caret: Int? = caretAtEnd == false ? 0 : nil
+        beginCellEdit(row: cells[target].row, column: cells[target].column, caret: caret)
+        if caretAtEnd == nil { cellSession?.field.selectAll(nil) }
+    }
+
+    /// Up and down from a cell's first or last line: the same column in the row above or below.
+    func moveCellEditVertically(from session: TableCellSession, down: Bool) {
+        let rows = gridRows(ofTableAt: session.row)
+        let index = rows.firstIndex { $0.location == session.row } ?? 0
+        let target = index + (down ? 1 : -1)
+        endCellEdit(session, caretAfterTable: false)
+        guard target >= 0, target < rows.count else {
+            if let table = tableRange(containing: session.row) { placeCaretBeside(table, after: down) }
+            textView.window?.makeFirstResponder(textView)
+            return
+        }
+        beginCellEdit(row: rows[target].location, column: min(session.column, rows[target].cells.starts.count - 1))
+    }
+
+    /// The caret arrived in a grid row (arrow keys, a find): open the cell it's in, or the nearest one.
+    func openCellAtCaret() {
+        guard isLive, cellSession == nil, !keepCaretOutOfCells else { return }
+        let selection = textView.selectedRange()
+        guard selection.length == 0, let row = gridRow(at: selection.location) else { return }
+        let offset = selection.location - row.location
+        let cells = row.cells
+        var column = cells.starts.count - 1
+        for j in 0..<cells.starts.count where offset <= cells.ends[j] { column = j; break }
+        guard column >= 0 else { return }
+        let caret = min(max(0, offset - cells.starts[column]), cells.ends[column] - cells.starts[column])
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.cellSession == nil, self.textView.selectedRange().location == selection.location else { return }
+            self.beginCellEdit(row: row.location, column: column, caret: caret)
+        }
+    }
+
+    /// A click on a grid table cell: opens the cell with the caret where the click was.
+    func editTableCell(at point: NSPoint) -> Bool {
+        guard isLive, let textLayout = textView.textLayoutManager else { return false }
+        let origin = textView.textContainerOrigin
+        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard let fragment = textLayout.textLayoutFragment(for: local) as? LiveLayoutFragment,
+              let cells = fragment.decoration.tableCells, !cells.starts.isEmpty else { return false }
+        let d = fragment.decoration
+        let padding = textLayout.textContainer?.lineFragmentPadding ?? 0
+        let x = point.x - (origin.x + padding + d.textStart)
+        var column = 0
+        for j in stride(from: 1, to: min(d.tableStarts.count, cells.starts.count), by: 1) where x >= d.tableEdge(j) { column = j }
+        let row = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
+        guard beginCellEdit(row: row, column: column), let field = cellSession?.field else { return false }
+        let inField = field.convert(point, from: textView)
+        let index = field.characterIndexForInsertion(at: inField)
+        if index != NSNotFound { field.setSelectedRange(NSRange(location: min(index, (field.string as NSString).length), length: 0)) }
+        return true
+    }
+}
+
+// MARK: Self-test hooks
+
+extension MarkdownEditor {
+    /// Opens the cell at `column` of the table row that starts at `row` (self-test).
+    public func editCell(row: Int, column: Int) -> Bool { beginCellEdit(row: row, column: column) }
+
+    /// The text of the cell being edited in place and its row and column, if any (self-test).
+    public var editingCell: (text: String, row: Int, column: Int)? {
+        cellSession.map { ($0.field.string, $0.row, $0.column) }
+    }
+
+    /// Types into the cell being edited, as the keyboard would (self-test).
+    public func typeInCell(_ text: String) { cellSession?.field.insertText(text, replacementRange: cellSession?.field.selectedRange() ?? NSRange()) }
+
+    /// Sends a key command (Tab, Return, an arrow) to the cell being edited (self-test).
+    public func cellCommand(_ selector: Selector) { cellSession?.field.doCommand(by: selector) }
+}

@@ -289,11 +289,21 @@ enum SelfTest {
             let tall = editor.tableGridRowHeight(at: long), one = editor.tableGridRowHeight(at: short)
             check("live: a long first-column cell wraps in the table grid", (tall ?? 0) > (one ?? .infinity) * 1.5,
                   "\(tall ?? -1) vs \(one ?? -1)")
-            editor.textView.setSelectedRange(NSRange(location: short + 4, length: 0))
-            check("live: with the caret in a table its rows show as Markdown", editor.tableGridRowHeight(at: short) == nil)
-            editor.textView.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
-            check("live: leaving the table draws the grid again", editor.tableGridRowHeight(at: short) != nil)
             check("live: the table grid leaves the text alone", editor.string == wide)
+
+            // Cells are edited in place, over the grid.
+            let opened = editor.editCell(row: short, column: 1)
+            check("live: a table cell opens for editing in place", opened && editor.editingCell?.text == "Short")
+            editor.typeInCell("er|")
+            check("live: typing in a cell writes the document, with | escaped",
+                  editor.string.contains("| `b.md` | Shorter\\| |"), editor.string)
+            check("live: the table stays a grid while a cell is edited", editor.tableGridRowHeight(at: short) != nil)
+            editor.cellCommand(#selector(NSResponder.insertBacktab(_:)))
+            check("live: Shift-Tab moves to the cell before", editor.editingCell?.text == "`b.md`" && editor.editingCell?.column == 0)
+            editor.cellCommand(#selector(NSResponder.insertNewline(_:)))
+            check("live: Return ends the cell edit", editor.editingCell == nil)
+            document.undoManager?.undo()
+            check("live: one undo takes back a cell edit", editor.string == wide, editor.string)
             document.updateChangeCount(.changeCleared)
             document.close()
         }

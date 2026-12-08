@@ -582,25 +582,6 @@ extension MarkdownEditor {
         return nil
     }
 
-    /// A click on a table drawn as a grid puts the caret at the end of the cell under it; the table then lays out
-    /// for editing. Returns false when the click isn't on a grid row.
-    func placeCaretInTableCell(at point: NSPoint) -> Bool {
-        guard isLive, let textLayout = textView.textLayoutManager else { return false }
-        let origin = textView.textContainerOrigin
-        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
-        guard let fragment = textLayout.textLayoutFragment(for: local) as? LiveLayoutFragment,
-              let cells = fragment.decoration.tableCells, !cells.ends.isEmpty else { return false }
-        let d = fragment.decoration
-        let padding = textLayout.textContainer?.lineFragmentPadding ?? 0
-        let x = point.x - (origin.x + padding + d.textStart)
-        var column = 0
-        for j in stride(from: 1, to: min(d.tableStarts.count, cells.ends.count), by: 1) where x >= d.tableEdge(j) { column = j }
-        let row = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
-        textView.window?.makeFirstResponder(textView)
-        textView.setSelectedRange(NSRange(location: min(storage.length, row + cells.ends[column]), length: 0))
-        return true
-    }
-
     /// The height of the table row at `location` when it draws as a grid, or nil (self-test).
     public func tableGridRowHeight(at location: Int) -> CGFloat? {
         guard let textLayout = textView.textLayoutManager,
@@ -845,7 +826,7 @@ extension MarkdownTextView {
                 return
             }
             if let edge = editor.tableEdge(at: point) { editor.dragTableEdge(edge, with: event); return }
-            if editor.placeCaretInTableCell(at: point) { return }
+            if editor.editTableCell(at: point) { return }
             if editor.toggleCheckbox(at: point) { return }
             if editor.copyCodeBlock(at: point) { return }
         }

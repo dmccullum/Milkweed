@@ -123,11 +123,9 @@ public struct LivePresentation: Sendable, Equatable {
     /// empty.
     /// `typingLine` is the start of a line whose prefix the user is typing: its markers stay visible while the
     /// caret is on it, so `#` can become `##`, and convert when the caret leaves.
-    /// `selection` is the selected range, empty or not: a table it touches is laid out for editing.
-    public init(tree: DocumentTree, text: NSString, range: TextSpan, caret: Int? = nil, selection: TextSpan? = nil,
-                revealed: Set<TextSpan> = [], typingLine: Int? = nil) {
+    public init(tree: DocumentTree, text: NSString, range: TextSpan, caret: Int? = nil, revealed: Set<TextSpan> = [],
+                typingLine: Int? = nil) {
         var builder = LiveBuilder(text: text, caret: caret, revealed: revealed, typingLine: typingLine)
-        builder.selection = selection ?? caret.map { TextSpan(location: $0, length: 0) }
         for node in tree.nodes(touching: range) { builder.block(node, LiveBuilder.Context()) }
         runs = builder.runs
         lines = builder.lines(in: range)
@@ -156,7 +154,6 @@ private struct LiveBuilder {
     let caret: Int?
     let revealed: Set<TextSpan>
     let typingLine: Int?
-    var selection: TextSpan?
     var runs: [LivePresentation.Run] = []
     var info: [Int: LineInfo] = [:]
 
@@ -396,10 +393,9 @@ private struct LiveBuilder {
     }
 
     mutating func table(_ node: MarkdownNode, alignments: [TableAlignment], _ ctx: Context) {
-        // While the selection is in the table (or the user asked to see it as typed), its rows show as source,
-        // which the caret moves through as written; otherwise they draw as a grid.
-        let editing = selection.map { $0.location <= node.range.end && $0.end >= node.range.location } ?? false
-        if editing || revealed.contains(node.range) { return source(node, ctx, monospaced: true) }
+        // A table draws as a grid, and its cells are edited in place (`TableCellSession`); the user can still
+        // ask to see it as typed.
+        if revealed.contains(node.range) { return source(node, ctx, monospaced: true) }
         var table = LivePresentation.Table(range: node.range, alignments: alignments, rows: [])
         for row in node.children {
             guard case .tableRow(let header) = row.kind else { continue }

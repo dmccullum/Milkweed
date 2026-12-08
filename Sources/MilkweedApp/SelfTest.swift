@@ -304,6 +304,29 @@ enum SelfTest {
             document.close()
         }
 
+        // A code block's Copy button, clicked, copies the code; also inside a numbered list item.
+        for (sample, code) in [("Text\n\n```sh\nxattr -dr x ~/kit\n```\n", "xattr -dr x ~/kit"),
+                               ("1. Export:\n\n   ```\n   node cli.mjs pptx\n   ```\n", "node cli.mjs pptx")] {
+            if let (document, editor) = try await openLive(sample, named: "live-copy.md", in: folder) {
+                editor.textView.setSelectedRange(NSRange(location: 0, length: 0))
+                let first = (sample as NSString).range(of: String(code.prefix(4))).location
+                let line = (sample as NSString).lineRange(for: NSRange(location: first, length: 0)).location
+                NSPasteboard.general.clearContents()
+                if let button = editor.copyButtonFrame(at: line), let window = editor.textView.window,
+                   let click = NSEvent.mouseEvent(with: .leftMouseDown, location: editor.textView.convert(NSPoint(x: button.midX, y: button.midY), to: nil),
+                                                  modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                  eventNumber: 0, clickCount: 1, pressure: 1) {
+                    editor.textView.mouseDown(with: click)
+                    check("live: Copy button copies the code\(sample.hasPrefix("1.") ? " in a list item" : "")",
+                          NSPasteboard.general.string(forType: .string) == code, NSPasteboard.general.string(forType: .string)?.debugDescription ?? "nothing")
+                } else {
+                    check("live: Copy button found", false)
+                }
+                document.updateChangeCount(.changeCleared)
+                document.close()
+            }
+        }
+
         // Bold in an empty document: `****` alone would be a rule; the caret stays inside it for typing.
         if let (document, editor) = try await openLive("", named: "live-empty-bold.md", in: folder) {
             editor.toggleInlineStyle(.bold)

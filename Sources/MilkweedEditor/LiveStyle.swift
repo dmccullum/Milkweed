@@ -153,8 +153,17 @@ final class LiveTheme {
         style.headIndent = indent
         let natural = Self.naturalHeight(font)
         switch line.kind {
-        case .fence, .collapsed:
-            let pad = line.kind == .collapsed ? 0.01 : (em * 0.45).rounded()
+        case .collapsed:
+            style.minimumLineHeight = 0.01
+            style.maximumLineHeight = 0.01
+        case .fence(let opening):
+            // A code line's extra line spacing lands above its text, and the ascender gap above the capitals is
+            // taller than the descender below the baseline. Shift padding from the top fence to the bottom one
+            // so the capitals sit in the middle of a one-line block.
+            let base = (em * 0.45).rounded()
+            let spacing = max(0, (font.pointSize * 1.55).rounded() - natural)
+            let shift = ((spacing + font.ascender - font.capHeight - (-font.descender) - font.leading) / 2).rounded()
+            let pad = opening ? max(2, base - shift) : base + shift
             style.minimumLineHeight = pad
             style.maximumLineHeight = pad
         case .code:
@@ -454,7 +463,13 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
     var copyButtonRect: CGRect? {
         guard decoration.copyButton, let line = textLineFragments.first else { return nil }
         let side = (decoration.markerSize * 0.95).rounded()
-        let centre = line.typographicBounds.midY
+        // Centre on the capitals of the code line, not its line box (which carries the line spacing above).
+        var font = NSFont.monospacedSystemFont(ofSize: decoration.markerSize, weight: .regular)
+        let string = line.attributedString
+        string.enumerateAttribute(.font, in: NSRange(location: 0, length: string.length)) { value, _, stop in
+            if let candidate = value as? NSFont, candidate.pointSize >= 1 { font = candidate; stop.pointee = true }
+        }
+        let centre = line.typographicBounds.minY + line.glyphOrigin.y - font.capHeight / 2
         let x = columnX + width - side - (decoration.markerSize * 0.5).rounded()
         return CGRect(x: x, y: (centre - side / 2).rounded(), width: side, height: side)
     }
@@ -567,14 +582,17 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
             NSColor.separatorColor.setFill()
             CGRect(x: point.x + columnX + d.textStart, y: (point.y + height / 2).rounded(), width: max(0, width - d.textStart), height: 1).fill()
         }
+        // The last row of a file that ends in a line break also holds the empty line after it: keep the rule
+        // and the handle on the row's own lines.
+        let rowHeight = d.tableRow ? (textLineFragments.filter { $0.characterRange.length > 0 }.map(\.typographicBounds.maxY).max() ?? height) : height
         if d.tableRow {
             (d.tableHeader ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setFill()
-            CGRect(x: point.x + columnX + d.textStart, y: point.y + height - 1, width: max(0, min(d.tableWidth, width - d.textStart)), height: 1).fill()
+            CGRect(x: point.x + columnX + d.textStart, y: point.y + rowHeight - 1, width: max(0, min(d.tableWidth, width - d.textStart)), height: 1).fill()
         }
         if d.tableRow, let edge = hoveredEdge, edge < d.tableStarts.count {
             // The grab handle: a line down the column edge, through every row.
             EditorTheme.accent.withAlphaComponent(0.7).setFill()
-            CGRect(x: point.x + columnX + d.textStart + d.tableEdge(edge) - 1, y: point.y, width: 2, height: height).fill()
+            CGRect(x: point.x + columnX + d.textStart + d.tableEdge(edge) - 1, y: point.y, width: 2, height: rowHeight).fill()
         }
         drawInlineCodeFills(at: point)
         NSGraphicsContext.restoreGraphicsState()

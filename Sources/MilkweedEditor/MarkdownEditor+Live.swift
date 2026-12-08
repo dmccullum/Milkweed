@@ -492,13 +492,17 @@ extension MarkdownEditor {
         button.origin.y += fragment.layoutFragmentFrame.minY
         guard button.insetBy(dx: -4, dy: -4).contains(local) else { return false }
         let location = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
-        return copyCodeBlock(containing: location)
+        return copyCodeBlock(containing: location, flash: (location, fragment.rangeInElement))
     }
 
     /// Copies the text of the code block holding `location` (Edit ▸ Copy Code Block, and its Copy button).
     @discardableResult
-    public func copyCodeBlock(containing location: Int) -> Bool {
-        guard let tree, let block = Self.codeBlock(containing: location, in: tree.nodes(touching: TextSpan(location: location, length: 0))) else { return false }
+    public func copyCodeBlock(containing location: Int) -> Bool { copyCodeBlock(containing: location, flash: nil) }
+
+    private func copyCodeBlock(containing location: Int, flash: (line: Int, range: NSTextRange)?) -> Bool {
+        // The whole line counts: a list item's indent comes before the block's own range.
+        let line = lineRange(NSRange(location: location, length: 0))
+        guard let tree, let block = Self.codeBlock(overlapping: TextSpan(line), in: tree.nodes(touching: TextSpan(line))) else { return false }
         var code = text.substring(with: block.content.nsRange)
         // Drop the indent a list item puts before each line (the opening fence's column).
         if let fence = block.markers.first(where: { $0.kind == .codeFence }) {
@@ -517,7 +521,9 @@ extension MarkdownEditor {
         pasteboard.setString(code.hasSuffix("\n") ? String(code.dropLast()) : code, forType: .string)
         // The tick shows on the block's first text line, where the Copy button is.
         let first = lineRange(NSRange(location: block.content.location, length: 0))
-        if let start = contentStorage.location(contentStorage.documentRange.location, offsetBy: first.location),
+        if let flash {
+            textView.flashCopied(line: flash.line, range: flash.range)
+        } else if let start = contentStorage.location(contentStorage.documentRange.location, offsetBy: first.location),
            let end = contentStorage.location(start, offsetBy: first.length), let range = NSTextRange(location: start, end: end) {
             textView.flashCopied(line: first.location, range: range)
         }
@@ -529,6 +535,14 @@ extension MarkdownEditor {
         guard let tree else { return false }
         let location = textView.selectedRange().location
         return Self.codeBlock(containing: location, in: tree.nodes(touching: TextSpan(location: location, length: 0))) != nil
+    }
+
+    private static func codeBlock(overlapping span: TextSpan, in nodes: [MarkdownNode]) -> MarkdownNode? {
+        for node in nodes where node.range.location < span.end && span.location <= node.range.end {
+            if case .codeBlock = node.kind { return node }
+            if let inner = codeBlock(overlapping: span, in: node.children) { return inner }
+        }
+        return nil
     }
 
     private static func codeBlock(containing location: Int, in nodes: [MarkdownNode]) -> MarkdownNode? {
@@ -622,6 +636,22 @@ extension MarkdownEditor {
         widths[i] += delta
         tableWidths[edge.key] = widths
         redrawTable(at: edge.location, restyle: true)
+    }
+
+    /// The Copy button of the code block whose first text line is at `location`, in view coordinates (self-test).
+    public func copyButtonFrame(at location: Int) -> NSRect? {
+        guard let textLayout = textView.textLayoutManager,
+              let target = contentStorage.location(contentStorage.documentRange.location, offsetBy: location) else { return nil }
+        var rect: NSRect?
+        textLayout.enumerateTextLayoutFragments(from: target, options: [.ensuresLayout]) { fragment in
+            if let live = fragment as? LiveLayoutFragment, var button = live.copyButtonRect {
+                button.origin.x += fragment.layoutFragmentFrame.minX + textView.textContainerOrigin.x
+                button.origin.y += fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y
+                rect = button
+            }
+            return false
+        }
+        return rect
     }
 
     /// The table holding `location`, whole lines.

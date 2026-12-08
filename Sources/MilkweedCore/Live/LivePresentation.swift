@@ -323,6 +323,17 @@ private struct LiveBuilder {
             setLines(item.range, inner, kind: nil)
             let first = line(at: item.range.location).start
             info[first, default: LineInfo()].marker = marker
+            // Later lines of the item start with its indent, which the list's own indent replaces: hide it.
+            if ctx.quote == 0 {
+                var column = bullet.range.end - first + 1
+                if let child = item.children.first, line(at: child.range.location).start == first { column = child.range.location - first }
+                forEachLine(item.range) { start in
+                    guard start != first else { return }
+                    var end = start
+                    while end < start + column, end < length, char(end) == 32 || char(end) == 9 { end += 1 }
+                    if end > start { add(TextSpan(start..<end), .hidden(.prefix)) }
+                }
+            }
         } else {
             for marker in item.markers { add(marker.range, .dimmed) }
             setLines(item.range, inner, kind: nil)

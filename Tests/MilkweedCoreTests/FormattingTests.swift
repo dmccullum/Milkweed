@@ -251,6 +251,13 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
         #expect(p.lines.first { $0.copySpan != nil }?.copySpan == TextSpan(13..<20))
     }
 
+    @Test func listParagraphAfterCodeBlockHidesItsIndent() {
+        let text = "4. Export:\n\n   ```\n   node\n   ```\n\n   This writes it.\n"
+        let p = present(text)
+        let start = (text as NSString).range(of: "   This").location
+        #expect(hidden(p).contains { $0.location <= start && $0.end >= start + 3 }, "\(hidden(p))")
+    }
+
     @Test func tablesHidePipesAndTheDelimiterRow() {
         let text = "| Path | Holds |\n|---|---:|\n| `a.md` | All of it |\n"
         let p = present(text)

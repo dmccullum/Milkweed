@@ -60,6 +60,9 @@ struct OutlineSidebar: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                         .tag(row.id)
+                        // A truncated title reads in full on hover; VoiceOver hears the level the indent shows.
+                        .help(row.title)
+                        .accessibilityLabel("\(row.title.isEmpty ? "Untitled" : row.title), heading level \(row.level)")
                         // Clicking the row that is already selected changes no selection, but should still scroll.
                         .simultaneousGesture(TapGesture().onEnded {
                             if model.selection == row.id, row.id < model.starts.count { reveal(model.starts[row.id]) }

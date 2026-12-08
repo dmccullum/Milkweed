@@ -80,7 +80,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
             outline.update(items)
             if !decidedSidebar {
                 decidedSidebar = true
-                if outline.rows.count >= 2 { sidebarItem.isCollapsed = false }
+                if outline.rows.count >= 2 { split.expandSidebar() }
                 MilkweedAppState.shared.refresh()
             }
         }
@@ -161,7 +161,8 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
     private static let shareItem = NSToolbarItem.Identifier("share")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.stylesItem, Self.modeItem, Self.shareItem]
+        // The sidebar toggle sits at the sidebar's trailing edge, as in Notes, Mail and Reminders on macOS 26.
+        [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.stylesItem, Self.modeItem, Self.shareItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -211,6 +212,23 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
 /// Tells the window when the sidebar opens or closes, however that happened (toolbar, menu, drag).
 final class DocumentSplitViewController: NSSplitViewController {
     var onSidebarChange: (() -> Void)?
+    /// The sidebar's width the first time it opens; after that it keeps whatever width it was dragged to.
+    static let defaultSidebarWidth: CGFloat = 230
+    private var hasOpenedSidebar = false
+
+    override func toggleSidebar(_ sender: Any?) {
+        guard let sidebar = splitViewItems.first, sidebar.isCollapsed, !hasOpenedSidebar else { return super.toggleSidebar(sender) }
+        expandSidebar()
+    }
+
+    func expandSidebar() {
+        guard let sidebar = splitViewItems.first, sidebar.isCollapsed else { return }
+        sidebar.isCollapsed = false
+        if !hasOpenedSidebar {
+            hasOpenedSidebar = true
+            splitView.setPosition(Self.defaultSidebarWidth, ofDividerAt: 0)
+        }
+    }
 
     override func splitViewDidResizeSubviews(_ notification: Notification) {
         super.splitViewDidResizeSubviews(notification)

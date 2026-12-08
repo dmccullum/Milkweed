@@ -32,6 +32,8 @@ extension NSAttributedString.Key {
     nonisolated static let milkweedLink = NSAttributedString.Key("MilkweedLink")
     /// On every character of a Live paragraph that draws something besides its text (`LiveDecoration`).
     nonisolated static let milkweedDecoration = NSAttributedString.Key("MilkweedDecoration")
+    /// On inline code in Live: drawn on a rounded fill by `LiveLayoutFragment`.
+    nonisolated static let milkweedInlineCode = NSAttributedString.Key("MilkweedInlineCode")
 }
 
 /// What a Live paragraph draws besides its text. Equal decorations are equal objects, so attribute runs merge.
@@ -49,6 +51,12 @@ nonisolated final class LiveDecoration: NSObject, Sendable {
         var roundTop = false
         var roundBottom = false
         var rule = false
+        /// The first line of a code block's text: draws the block's Copy button at its right.
+        var copyButton = false
+        /// A table row: a rule under it as wide as the table; heavier under the header.
+        var tableRow = false
+        var tableHeader = false
+        var tableWidth: CGFloat = 0
     }
 
     let value: Value
@@ -62,6 +70,10 @@ final class LiveTheme {
     let theme: EditorTheme
     let em: CGFloat
     let mono: NSFont
+    /// Inline code: SF Mono a little smaller than in code blocks, so a run sits evenly in body text.
+    let inlineMono: NSFont
+    /// Space inside an inline code fill at each end.
+    let inlinePad: CGFloat
     let hiddenFont = NSFont.systemFont(ofSize: 0.01)
     let listStep: CGFloat
     let quoteStep: CGFloat
@@ -75,6 +87,8 @@ final class LiveTheme {
         self.theme = theme
         em = theme.size
         mono = NSFont.monospacedSystemFont(ofSize: (theme.size * 0.86).rounded(), weight: .regular)
+        inlineMono = NSFont.monospacedSystemFont(ofSize: (theme.size * 0.8).rounded(), weight: .regular)
+        inlinePad = (theme.size * 0.22).rounded()
         listStep = (theme.size * 1.5).rounded()
         quoteStep = (theme.size * 1.1).rounded()
         codePad = (theme.size * 0.7).rounded()
@@ -146,6 +160,10 @@ final class LiveTheme {
         case .body, .source:
             style.minimumLineHeight = natural
             style.lineSpacing = max(0, theme.lineHeight - natural)
+        case .tableRow:
+            style.minimumLineHeight = natural
+            style.lineSpacing = max(0, theme.lineHeight - natural)
+            style.paragraphSpacingBefore = (em * 0.45).rounded()
         }
         paragraphs[key] = style
         return style
@@ -172,7 +190,24 @@ final class LiveTheme {
         default: break
         }
         value.codeStart = value.textStart
+        value.copyButton = value.code && line.copySpan != nil
         guard value.quoteDepth > 0 || value.marker != nil || value.code || value.rule else { return nil }
+        return cached(value)
+    }
+
+    /// A table row's decoration: the rule under it, `width` long.
+    func tableDecoration(for line: LivePresentation.Line, header: Bool, width: CGFloat) -> LiveDecoration {
+        var value = LiveDecoration.Value()
+        value.quoteDepth = line.quoteDepth
+        value.quoteStep = quoteStep
+        value.textStart = CGFloat(line.quoteDepth) * quoteStep + CGFloat(line.listDepth) * listStep
+        value.tableRow = true
+        value.tableHeader = header
+        value.tableWidth = width.rounded()
+        return cached(value)
+    }
+
+    private func cached(_ value: LiveDecoration.Value) -> LiveDecoration {
         if let cached = decorations[value] { return cached }
         let decoration = LiveDecoration(value)
         decorations[value] = decoration
@@ -202,6 +237,7 @@ enum LiveStyler {
             switch line.kind {
             case .heading(let level): font = theme.heading(level)
             case .code, .fence: font = theme.mono
+            case .tableRow(let header): font = header ? base.bold : base.regular
             case .source(let monospaced):
                 font = monospaced ? theme.mono : base.regular
                 colour = .secondaryLabelColor
@@ -231,8 +267,12 @@ enum LiveStyler {
             case .strikethrough:
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
             case .code:
-                storage.addAttribute(.font, value: theme.mono, range: r)
-                storage.addAttribute(.backgroundColor, value: EditorTheme.codeFill, range: r)
+                storage.addAttribute(.font, value: theme.inlineMono, range: r)
+                storage.addAttribute(.milkweedInlineCode, value: true, range: r)
+                // Room for the fill's padding: after the hidden opening backtick and after the last character.
+                let space = theme.inlinePad + 1
+                if r.location > 0 { storage.addAttribute(.kern, value: space, range: NSRange(location: r.location - 1, length: 1)) }
+                storage.addAttribute(.kern, value: space, range: NSRange(location: NSMaxRange(r) - 1, length: 1))
             case .codeBlock:
                 storage.addAttribute(.font, value: theme.mono, range: r)
             case .link(let url):
@@ -248,9 +288,89 @@ enum LiveStyler {
             storage.removeAttribute(.backgroundColor, range: r)
             storage.removeAttribute(.milkweedLink, range: r)
         }
+        layOutTables(presentation, in: storage, range: range, theme: theme)
         for location in pending where location >= range.location && location < upper {
             if storage.attribute(.milkweedHidden, at: location, effectiveRange: nil) == nil {
                 storage.addAttribute(.foregroundColor, value: EditorTheme.marker, range: NSRange(location: location, length: 1))
+            }
+        }
+    }
+}
+
+extension LiveStyler {
+    /// Lines up the cells of every table in `range` in columns: measures each cell as styled, sets one width per
+    /// column for the whole table (the last keeps at least 42 % of the width), then spaces each
+    /// cell with kerning on the last hidden character before it. A row too long for the column wraps under its
+    /// last cell.
+    static func layOutTables(_ presentation: LivePresentation, in storage: NSTextStorage, range: NSRange, theme: LiveTheme) {
+        var done = Set<TextSpan>()
+        let upper = NSMaxRange(range)
+        let length = storage.length
+        let gap = (theme.em * 1.2).rounded()
+        for line in presentation.lines {
+            guard let ref = line.table, !done.contains(ref.table.range) else { continue }
+            done.insert(ref.table.range)
+            let table = ref.table
+            let columns = table.columns
+            guard columns > 0 else { continue }
+
+            func width(_ span: TextSpan) -> CGFloat {
+                guard span.length > 0, span.end <= length else { return 0 }
+                return storage.attributedSubstring(from: span.nsRange).size().width
+            }
+            var widths = [CGFloat](repeating: 0, count: columns)
+            var measured: [[CGFloat]] = []
+            for row in table.rows {
+                let cells = row.cells.map { width($0.content) }
+                for (j, w) in cells.enumerated() where j < columns { widths[j] = max(widths[j], w) }
+                measured.append(cells)
+            }
+            let indent = CGFloat(line.quoteDepth) * theme.quoteStep + CGFloat(line.listDepth) * theme.listStep
+            let available = max(200, theme.theme.measure - indent)
+            if columns > 1 {
+                // The last column keeps at least 42 % of the width (it wraps); the others share the rest in
+                // proportion to their widest cells, and keep their natural width when that fits.
+                let last = min(widths[columns - 1], (available * 0.42).rounded())
+                let room = available - last - gap * CGFloat(columns - 1)
+                let natural = widths[0..<(columns - 1)].reduce(0, +)
+                if natural > room, natural > 0 {
+                    for j in 0..<(columns - 1) { widths[j] = (widths[j] * room / natural).rounded(.down) }
+                }
+            }
+            var starts = [CGFloat](repeating: 0, count: columns)
+            for j in 1..<max(1, columns) where columns > 1 { starts[j] = starts[j - 1] + widths[j - 1] + gap }
+            let tableWidth = min(available, starts[columns - 1] + widths[columns - 1])
+
+            for (index, row) in table.rows.enumerated() {
+                let lineRange = row.line.nsRange
+                guard lineRange.location >= range.location, lineRange.location < upper, row.line.end <= length else { continue }
+                // Spacing for each cell, kerned onto the hidden run before it.
+                var x: CGFloat = 0
+                for (j, cell) in row.cells.enumerated() where j < columns {
+                    let w = measured[index][j]
+                    var target = starts[j]
+                    switch j < table.alignments.count ? table.alignments[j] : .none {
+                    case .right: target += max(0, widths[j] - w)
+                    case .center: target += max(0, (widths[j] - w) / 2).rounded()
+                    default: break
+                    }
+                    if j > 0 { target = max(target, x + (theme.em * 0.6).rounded()) }
+                    let before = j == 0 ? row.leading : row.cells[j - 1].after
+                    if let before, before.length > 0 {
+                        storage.addAttribute(.kern, value: target - x, range: NSRange(location: before.end - 1, length: 1))
+                    } else {
+                        target = x
+                    }
+                    x = target + w
+                }
+                let paragraph = NSMutableParagraphStyle()
+                if let current = storage.attribute(.paragraphStyle, at: lineRange.location, effectiveRange: nil) as? NSParagraphStyle {
+                    paragraph.setParagraphStyle(current)
+                }
+                paragraph.headIndent = indent + starts[columns - 1]
+                let full = NSRange(location: lineRange.location, length: min(length, NSMaxRange(storage.mutableString.lineRange(for: lineRange))) - lineRange.location)
+                storage.addAttribute(.paragraphStyle, value: paragraph, range: full)
+                storage.addAttribute(.milkweedDecoration, value: theme.tableDecoration(for: line, header: row.header, width: tableWidth), range: full)
             }
         }
     }
@@ -292,6 +412,61 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
 
     private var padding: CGFloat { textLayoutManager?.textContainer?.lineFragmentPadding ?? 0 }
 
+    /// The code block's Copy button, in the fragment's coordinates (for drawing and for clicks).
+    var copyButtonRect: CGRect? {
+        guard decoration.copyButton, let line = textLineFragments.first else { return nil }
+        let side = (decoration.markerSize * 0.95).rounded()
+        let centre = line.typographicBounds.midY
+        let x = columnX + width - side - (decoration.markerSize * 0.5).rounded()
+        return CGRect(x: x, y: (centre - side / 2).rounded(), width: side, height: side)
+    }
+
+    /// The text view shows a tick in place of this block's Copy button for a moment after a copy.
+    private var justCopied: Bool {
+        guard let manager = textLayoutManager, let content = manager.textContentManager,
+              let textView = manager.textContainer?.textView as? MarkdownTextView else { return false }
+        let location = content.offset(from: content.documentRange.location, to: rangeInElement.location)
+        return MainActor.assumeIsolated { textView.copiedCodeLine == location }
+    }
+
+    /// Rounded fills behind inline code, padded at each end by the kerning `LiveStyler` leaves around the run.
+    private func drawInlineCodeFills(at point: CGPoint) {
+        for line in textLineFragments {
+            let string = line.attributedString
+            let lineRange = line.characterRange
+            string.enumerateAttribute(.milkweedInlineCode, in: lineRange) { value, r, _ in
+                guard value != nil, r.length > 0 else { return }
+                let font = string.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont
+                    ?? NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+                let kern = (string.attribute(.kern, at: NSMaxRange(r) - 1, effectiveRange: nil) as? CGFloat) ?? 0
+                let pad = max(0, kern - 1)
+                let start = line.locationForCharacter(at: r.location).x
+                let end = line.locationForCharacter(at: NSMaxRange(r)).x - kern + pad
+                let origin = line.typographicBounds.origin
+                let baseline = origin.y + line.glyphOrigin.y
+                let rect = CGRect(x: point.x + origin.x + start - pad, y: point.y + baseline - font.ascender - 1.5,
+                                  width: end - start + 2 * pad, height: font.ascender - font.descender + 3)
+                EditorTheme.codeFill.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+            }
+        }
+    }
+
+    private func drawCopyButton(at point: CGPoint) {
+        guard var rect = copyButtonRect else { return }
+        rect.origin.x += point.x
+        rect.origin.y += point.y
+        let copied = justCopied
+        let colour: NSColor = copied ? EditorTheme.accent : .secondaryLabelColor
+        let configuration = NSImage.SymbolConfiguration(pointSize: rect.height * 0.62, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [colour]))
+        guard let image = NSImage(systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: "Copy")?
+            .withSymbolConfiguration(configuration) else { return }
+        let size = image.size
+        let target = CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height)
+        image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
     override func draw(at point: CGPoint, in context: CGContext) {
         let d = decoration
         let height = layoutFragmentFrame.height
@@ -326,9 +501,21 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
             NSColor.separatorColor.setFill()
             CGRect(x: point.x + columnX + d.textStart, y: (point.y + height / 2).rounded(), width: width - d.textStart, height: 1).fill()
         }
+        if d.tableRow {
+            (d.tableHeader ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setFill()
+            CGRect(x: point.x + columnX + d.textStart, y: point.y + height - 1, width: min(d.tableWidth, width - d.textStart), height: 1).fill()
+        }
+        drawInlineCodeFills(at: point)
         NSGraphicsContext.restoreGraphicsState()
 
         super.draw(at: point, in: context)
+
+        if d.copyButton {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            drawCopyButton(at: point)
+            NSGraphicsContext.restoreGraphicsState()
+        }
 
         guard let marker = d.marker, let line = textLineFragments.first else { return }
         NSGraphicsContext.saveGraphicsState()

@@ -87,7 +87,7 @@ A reviewer pass (2026-12-08) found: Source typeset math and footnote refs (now r
 ## Screens (round 3, `Designs/Screens/screens.html`)
 
 - **Settings:** one pane, so no tabs (F8); window titled “Milkweed Settings”, 500 wide, grouped form. Rows: Open Files In (Live | Source); Body Font (New York, San Francisco; Live, print and export); Text Size (slider, also ⌘= / ⌘-); Show Outline (for files with two or more headings); Reload Files Changed on Disk (asks first when there are unsaved edits); Default App for Markdown Files with a Make Default button that calls `NSWorkspace.setDefaultApplication(at:toOpen:)` (macOS 26.4+ shows its own confirmation).
-- **New document (⌘N):** Live, caret in a placeholder “Title”, body placeholder “Type, or choose a style from Aa. Markdown works too.” Outline hidden.
+- **New document (⌘N):** Live, caret in a placeholder “Title”, body placeholder “Type, or choose a style from Aa.” Outline hidden.
 - **Export… (⌘E):** save sheet with Format pop-up (PDF, HTML). Page size from Page Setup; typography as Live (Print C).
 - **Changed on disk:** with no unsaved edits, reload and show the status capsule “Reloaded “<name>” from disk” with Undo (F12). With unsaved edits, an alert titled ““<name>” Changed on Disk” offers Keep My Version / Reload.
 
@@ -105,7 +105,7 @@ Window frames draw the toolbar's selected segment and buttons in Moss, as the sy
 
 ## Open
 
-- Round 3 screens (Settings, new document, export, changed on disk) sent 2026-12-08 with no owner comments; build as drawn unless he changes them.
+- Round 3: Settings, Export and New document approved 2026-12-08 (hint shortened, “Markdown works too.” removed). Changed on disk: explained to owner, awaiting OK.
 - Format-menu shortcut drafts (⌘' Block Quote, a key for Code, list keys) settle in M3. Record ⌘I = Italic as a FAMILY.md exception.
 
 ## About

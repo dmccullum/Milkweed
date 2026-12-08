@@ -93,6 +93,8 @@ public enum HTMLRenderer {
 
         var body = cmarkHTML(markdown, options: options)
         body = markTaskItems(body)
+        // Only pages carry the stylesheet that acts on it; body-only output stays plain cmark HTML.
+        if options.standalone { body = markWideTables(body, tree: tree, utf16: utf16) }
         if options.headingIDs { body = addHeadingIDs(body, math: math, marks: marks) }
         if !math.isEmpty { body = insertMath(body, math: math, marks: marks) }
         if options.frontMatter, let fm = tree.frontMatter {
@@ -142,6 +144,47 @@ public enum HTMLRenderer {
             }
         }
         return nil
+    }
+
+    // MARK: Tables
+
+    /// Whether a table needs more than the text column: four or more columns, or cells before the last column
+    /// long enough (36 characters, widest cell per column) that they would squeeze the last one.
+    static func isWide(_ table: MarkdownNode, utf16: [UInt16]) -> Bool {
+        guard case .table(let alignments) = table.kind else { return false }
+        if alignments.count >= 4 { return true }
+        var widest = [Int](repeating: 0, count: alignments.count)
+        for row in table.children {
+            for cell in row.children {
+                guard case .tableCell(let column) = cell.kind, column < widest.count else { continue }
+                widest[column] = max(widest[column], cell.content.length)
+            }
+        }
+        return widest.dropLast().reduce(0, +) > 36
+    }
+
+    /// Adds `class="wide"` to the tables `isWide` picks, matching cmark's `<table>` tags to the tree's tables in
+    /// document order.
+    static func markWideTables(_ html: String, tree: DocumentTree, utf16: [UInt16]) -> String {
+        var tables: [MarkdownNode] = []
+        func visit(_ nodes: [MarkdownNode]) {
+            for node in nodes {
+                if case .table = node.kind { tables.append(node) } else if node.kind.isBlock { visit(node.children) }
+            }
+        }
+        visit(tree.blocks.map(\.node))
+        guard tables.contains(where: { isWide($0, utf16: utf16) }) else { return html }
+        var out = ""
+        var rest = Substring(html)
+        var index = 0
+        while let r = rest.range(of: "<table>\n<thead>") {
+            out += rest[..<r.lowerBound]
+            let wide = index < tables.count && isWide(tables[index], utf16: utf16)
+            out += wide ? "<table class=\"wide\">\n<thead>" : "<table>\n<thead>"
+            rest = rest[r.upperBound...]
+            index += 1
+        }
+        return out + rest
     }
 
     // MARK: cmark

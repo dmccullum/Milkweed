@@ -169,4 +169,13 @@ import Testing
         #expect(!body.contains("\u{FEFF}") && !body.contains("\r"))
         #expect(body.contains("<h1"))
     }
+
+    @Test func denseTablesAreMarkedWide() {
+        let narrow = "| a | b |\n|---|---|\n| 1 | two words |\n"
+        let wide = "| Flag | Sets |\n|---|---|\n| `--surface-tone light --copy-area upper` | x |\n\n| a | b | c | d |\n|---|---|---|---|\n| 1 | 2 | 3 | 4 |\n"
+        #expect(!HTMLRenderer.render(narrow).contains("class=\"wide\""))
+        let html = HTMLRenderer.render(wide)
+        #expect(html.components(separatedBy: "<table class=\"wide\">").count == 3)
+        #expect(html.contains("td code { white-space: nowrap; }"))
+    }
 }

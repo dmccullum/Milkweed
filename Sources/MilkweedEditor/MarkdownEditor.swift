@@ -16,6 +16,21 @@ public final class MarkdownTextView: NSTextView {
     /// The key-bound command being performed (`moveLeft:` …), so selection snapping knows the direction.
     var currentCommand: Selector?
     var isTrackingMouse = false
+    /// The code block line whose Copy button shows a tick, for 1.2 s after a copy.
+    var copiedCodeLine: Int?
+
+    func flashCopied(line: Int, range: NSTextRange) {
+        copiedCodeLine = line
+        textLayoutManager?.invalidateRenderingAttributes(for: range)
+        textLayoutManager?.invalidateLayout(for: range)
+        needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.copiedCodeLine == line else { return }
+            self.copiedCodeLine = nil
+            self.textLayoutManager?.invalidateLayout(for: range)
+            self.needsDisplay = true
+        }
+    }
     /// Set while the editor changes the text or selection itself: no snapping, no edit protection.
     var isPerformingEdit = false
 
@@ -29,9 +44,9 @@ public final class MarkdownTextView: NSTextView {
     }
 
     override public func setFrameSize(_ newSize: NSSize) {
-        let changed = newSize.width != frame.width
+        // The column is set for the new width before the frame changes, so each resize step lays out once.
+        if newSize.width != frame.width { onWidthChange?(newSize.width) }
         super.setFrameSize(newSize)
-        if changed { onWidthChange?(newSize.width) }
     }
 }
 
@@ -66,6 +81,9 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     /// Syntax characters typed in Live that are still plain text (an unclosed `**`), dimmed until the caret leaves
     /// their line.
     var pending: [Int] = []
+    /// The start of the line whose prefix (`## `, `- `, `> `) the user is typing; its markers stay visible until
+    /// the caret leaves the line.
+    var typingPrefixLine: Int?
     /// The line holding the caret, in Live: leaving it settles pending syntax and setext underlines.
     var caretLine: NSRange?
     /// The text the last keystroke inserted and where, for spotting a conversion.
@@ -108,7 +126,9 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         let textLayoutManager = NSTextLayoutManager()
         contentStorage.addTextLayoutManager(textLayoutManager)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = true
+        // The column width is set by `centreColumn`, not derived from the view's width minus the insets: with an
+        // odd number of spare points that would alternate between two widths while resizing and flip line wraps.
+        container.widthTracksTextView = false
         textLayoutManager.textContainer = container
 
         textView = MarkdownTextView(frame: .zero, textContainer: container)
@@ -279,8 +299,13 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
 
     /// Centres a column of `theme.measure` points; the margins take up the rest of the width (DESIGN › Typography).
     private func centreColumn(width: CGFloat) {
-        guard width > 0 else { return }
-        let side = max(24, ((width - theme.measure) / 2).rounded(.down))
+        guard width > 0, let container = textView.textContainer else { return }
+        let column = max(40, min(theme.measure, width - 48))
+        let side = ((width - column) / 2).rounded(.down)
+        let containerWidth = column + 2 * container.lineFragmentPadding
+        if container.size.width != containerWidth {
+            container.size = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
+        }
         if textView.textContainerInset.width != side {
             textView.textContainerInset = NSSize(width: side, height: 20)
         }
@@ -329,9 +354,12 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         guard let tree else { return }
         let range = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
         if theme.mode == .live, let liveTheme {
+            // A table's columns depend on every row, so styling any row styles the whole table.
+            let range = Self.widenedToTables(range, tree: tree, length: storage.length, lineRange: lineRange)
             let selection = textView.selectedRange()
             let presentation = LivePresentation(tree: tree, text: storage.mutableString, range: TextSpan(range),
-                                                caret: selection.length == 0 ? selection.location : nil, revealed: revealed)
+                                                caret: selection.length == 0 ? selection.location : nil, revealed: revealed,
+                                                typingLine: typingPrefixLine)
             storage.beginEditing()
             LiveStyler.apply(presentation, to: storage, range: range, theme: liveTheme, pending: pending)
             storage.endEditing()
@@ -349,6 +377,23 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         guard let dirty = pendingRestyle, !textView.hasMarkedText() else { return }
         pendingRestyle = nil
         restyle(dirty)
+    }
+
+    static func widenedToTables(_ range: NSRange, tree: DocumentTree, length: Int, lineRange: (NSRange) -> NSRange) -> NSRange {
+        var lower = range.location, upper = NSMaxRange(range)
+        func visit(_ nodes: [MarkdownNode]) {
+            for node in nodes {
+                if case .table = node.kind {
+                    lower = min(lower, node.range.location)
+                    upper = max(upper, min(length, node.range.end))
+                } else if node.kind.isBlock {
+                    visit(node.children)
+                }
+            }
+        }
+        visit(tree.nodes(touching: TextSpan(range)))
+        guard lower != range.location || upper != NSMaxRange(range) else { return range }
+        return lineRange(NSRange(location: lower, length: upper - lower))
     }
 
     func lineRange(_ range: NSRange) -> NSRange {
@@ -422,6 +467,16 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         if let paragraph = textElement as? NSTextParagraph, paragraph.attributedString.length > 0,
            let decoration = paragraph.attributedString.attribute(.milkweedDecoration, at: 0, effectiveRange: nil) as? LiveDecoration {
             return LiveLayoutFragment(textElement: textElement, range: textElement.elementRange, decoration: decoration.value)
+        }
+        if let paragraph = textElement as? NSTextParagraph, paragraph.attributedString.length > 0 {
+            let string = paragraph.attributedString
+            var hasCode = false
+            string.enumerateAttribute(.milkweedInlineCode, in: NSRange(location: 0, length: string.length)) { value, _, stop in
+                if value != nil { hasCode = true; stop.pointee = true }
+            }
+            if hasCode {
+                return LiveLayoutFragment(textElement: textElement, range: textElement.elementRange, decoration: LiveDecoration.Value())
+            }
         }
         return NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
     }

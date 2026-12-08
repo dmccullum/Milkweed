@@ -561,7 +561,7 @@ def settings_window():
 def build_screens():
     css = accent_vars() + EDITOR_CSS + PRESTRUCT_CSS + LIVE_COMMON + SCREENS_CSS + ".content{%s}" % face_vars("ny")
     frames = ""
-    empty_doc = '<div class="ed col"><div class="blk h1"><span class="caret"></span><span class="ph">Title</span></div><div class="blk p"><span class="ph">Type, or choose a style from Aa. Markdown works too.</span></div></div>'
+    empty_doc = '<div class="ed col"><div class="blk h1"><span class="caret"></span><span class="ph">Title</span></div><div class="blk p"><span class="ph">Type, or choose a style from Aa.</span></div></div>'
     for theme in ("light", "dark"):
         frames += frame(f"settings-{theme}", theme, "Settings", f"{theme.capitalize()}. One pane, so no tabs (F8); 500 wide; changes apply at once.", settings_window())
         win = window("Live", empty_doc, aa=False).replace('<h6>Outline</h6><ul class="outline">', '<h6>Outline</h6><div class="none">Headings appear here as you add them.</div><ul class="outline" style="display:none">').replace("Field Notes.md", "Untitled").replace("1,284 words · Edited", "0 words").replace("4 headings", "")

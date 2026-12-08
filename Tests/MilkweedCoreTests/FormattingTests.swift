@@ -212,9 +212,43 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
     }
 
     @Test func outOfScopeStaysSource() {
-        let p = present("| a | b |\n|---|---|\n| 1 | 2 |\n\n$x$ and [^1]\n\n[^1]: n\n")
+        let p = present("$x$ and [^1]\n\n[^1]: n\n")
         #expect(hidden(p).isEmpty)
-        #expect(p.lines.first?.kind == .source(monospaced: true))
+        #expect(p.lines.last { $0.range.length > 1 }?.kind == .source(monospaced: false))
+    }
+
+    @Test func aPrefixBeingTypedStaysUntilTheCaretLeaves() {
+        let text = "## Title" as NSString
+        let typing = LivePresentation(tree: DocumentTree(parsing: text as String), text: text, range: TextSpan(0..<8), caret: 8, typingLine: 0)
+        #expect(hidden(typing).isEmpty)
+        #expect(typing.lines.first?.kind == .body)
+        let left = LivePresentation(tree: DocumentTree(parsing: text as String), text: text, range: TextSpan(0..<8), caret: nil, typingLine: 0)
+        #expect(left.lines.first?.kind == .heading(level: 2))
+    }
+
+    @Test func listIndentInCodeBlocksHides() {
+        let text = "1. a\n\n   ```\n   code\n   ```\n"
+        let p = present(text)
+        // The item's three-space indent before `code` is hidden; the code itself isn't.
+        #expect(hidden(p).contains(TextSpan(13..<16)))
+        #expect(p.lines.first { $0.copySpan != nil }?.copySpan == TextSpan(13..<20))
+    }
+
+    @Test func tablesHidePipesAndTheDelimiterRow() {
+        let text = "| Path | Holds |\n|---|---:|\n| `a.md` | All of it |\n"
+        let p = present(text)
+        #expect(p.lines.map(\.kind) == [.tableRow(header: true), .collapsed, .tableRow(header: false)])
+        // Leading "| ", " | " between cells, " |" at the end, and the line break plus delimiter row.
+        #expect(hidden(p).contains(TextSpan(0..<2)))
+        #expect(hidden(p).contains(TextSpan(6..<9)))
+        #expect(hidden(p).contains(TextSpan(14..<16)))
+        #expect(hidden(p).contains(TextSpan(16..<27)))
+        let table = p.lines[0].table?.table
+        #expect(table?.alignments == [.none, .right])
+        #expect(table?.rows.count == 2)
+        #expect(table?.rows[1].cells.map { (text as NSString).substring(with: $0.content.nsRange) } == ["`a.md`", "All of it"])
+        // The cell's inline code still renders.
+        #expect(p.runs.contains { $0.style == .code })
     }
 
     @Test func revealedShowsMarkers() {

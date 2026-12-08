@@ -110,7 +110,12 @@ public enum Stylesheet {
     pre.front-matter { color: var(--secondary); }
 
     table { border-collapse: collapse; font-size: 0.92em; margin: 0.2em 0 0.6em; }
-    th, td { padding: 0.3em 1.4em 0.3em 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+    th, td { padding: 0.22em 1.1em 0.22em 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+    th code, td code { white-space: nowrap; }
+    /* A dense table (HTMLRenderer marks it wide) may grow past the text column, up to the window, centred on it. */
+    @media screen {
+      table.wide { width: max-content; min-width: 100%; max-width: min(calc(100vw - 56px), 54em); position: relative; left: 50%; transform: translateX(-50%); }
+    }
     th:last-child, td:last-child { padding-right: 0; }
     th { font-weight: 700; }
     th:not([align]), td:not([align]) { text-align: left; }

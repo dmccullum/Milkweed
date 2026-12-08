@@ -151,6 +151,7 @@ extension MarkdownEditor {
         let old = caretLine
         caretLine = line
         pending.removeAll()
+        typingPrefixLine = nil
         for r in [old, line].compactMap({ $0 }) {
             let previous = r.location > 0 ? lineRange(NSRange(location: r.location - 1, length: 0)).location : r.location
             let next = NSMaxRange(r) < storage.length ? NSMaxRange(lineRange(NSRange(location: NSMaxRange(r), length: 0))) : NSMaxRange(r)
@@ -188,10 +189,23 @@ extension MarkdownEditor {
 
     /// Dims syntax characters just typed (`*`, `` ` ``, `[` …) while they are still plain text.
     func notePendingSyntax() {
-        guard isLive, let typed, syntaxCharacters.contains(typed.text) else { return }
+        guard isLive, let typed else { return }
+        // A character typed where everything before it on the line could be a prefix keeps that line's prefix
+        // visible until the caret leaves it.
+        let line = lineRange(NSRange(location: typed.location, length: 0))
+        let before = text.substring(with: NSRange(location: line.location, length: max(0, typed.location - line.location))) + typed.text
+        if before.unicodeScalars.allSatisfy({ Self.prefixCharacters.contains($0) }), before.contains(where: { !$0.isWhitespace }) {
+            if typingPrefixLine != line.location {
+                typingPrefixLine = line.location
+            }
+            pendingRestyleLine(typed.location)
+        }
+        guard syntaxCharacters.contains(typed.text) else { return }
         pending.append(typed.location)
         pendingRestyleLine(typed.location)
     }
+
+    private static let prefixCharacters = CharacterSet(charactersIn: "#-*+>0123456789.)[]xX \t")
 
     private func pendingRestyleLine(_ location: Int) {
         flushRestyle()
@@ -437,6 +451,46 @@ extension MarkdownEditor {
         return toggleTask(at: location)
     }
 
+    /// Copies a code block's text if `point` (view coordinates) is on its Copy button.
+    func copyCodeBlock(at point: NSPoint) -> Bool {
+        guard isLive, let tree, let textLayout = textView.textLayoutManager else { return false }
+        let origin = textView.textContainerOrigin
+        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard let fragment = textLayout.textLayoutFragment(for: local) as? LiveLayoutFragment,
+              var button = fragment.copyButtonRect else { return false }
+        button.origin.x += fragment.layoutFragmentFrame.minX
+        button.origin.y += fragment.layoutFragmentFrame.minY
+        guard button.insetBy(dx: -4, dy: -4).contains(local) else { return false }
+        let location = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
+        guard let block = Self.codeBlock(containing: location, in: tree.nodes(touching: TextSpan(location: location, length: 0))) else { return false }
+        var code = text.substring(with: block.content.nsRange)
+        // Drop the indent a list item puts before each line (the opening fence's column).
+        if let fence = block.markers.first(where: { $0.kind == .codeFence }) {
+            let indent = fence.range.location - text.lineRange(for: NSRange(location: fence.range.location, length: 0)).location
+            if indent > 0 {
+                code = code.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+                    var line = Substring(line)
+                    var n = 0
+                    while n < indent, line.first == " " || line.first == "\t" { line = line.dropFirst(); n += 1 }
+                    return String(line)
+                }.joined(separator: "\n")
+            }
+        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(code.hasSuffix("\n") ? String(code.dropLast()) : code, forType: .string)
+        textView.flashCopied(line: location, range: fragment.rangeInElement)
+        return true
+    }
+
+    private static func codeBlock(containing location: Int, in nodes: [MarkdownNode]) -> MarkdownNode? {
+        for node in nodes where node.range.location <= location && location <= node.range.end {
+            if case .codeBlock = node.kind { return node }
+            if let inner = codeBlock(containing: location, in: node.children) { return inner }
+        }
+        return nil
+    }
+
     /// The checkbox frame of the task item at `location`, in view coordinates (self-test).
     public func checkboxFrame(at location: Int) -> NSRect? {
         guard let textLayout = textView.textLayoutManager,
@@ -531,6 +585,7 @@ extension MarkdownTextView {
                 return
             }
             if editor.toggleCheckbox(at: point) { return }
+            if editor.copyCodeBlock(at: point) { return }
         }
         isTrackingMouse = true
         super.mouseDown(with: event)

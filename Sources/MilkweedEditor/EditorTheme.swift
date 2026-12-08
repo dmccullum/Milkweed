@@ -24,7 +24,7 @@ struct EditorTheme {
     let italic: NSFont
     let boldItalic: NSFont
     let paragraph: NSParagraphStyle
-    /// Width of the text column: 68 characters of SF Mono in Source, 34 em of the body face in Live.
+    /// Width of the text column: 34 em of Live's body face, in both modes.
     let measure: CGFloat
     let face: BodyFace
     /// Body size and line height (Live: 18 / 29 New York, 16 / 26 SF Pro at the default text size).
@@ -38,6 +38,11 @@ struct EditorTheme {
     /// The system's body size, which the Text Size setting starts at; Live's sizes scale from it.
     static let referenceSize = NSFont.preferredFont(forTextStyle: .body).pointSize
 
+    /// 34 em of the body face at the Live size for `size` (612 pt for New York at the default size).
+    static func liveMeasure(size: CGFloat, face: BodyFace) -> CGFloat {
+        (34 * (size * (face == .newYork ? 18 : 16) / referenceSize).rounded()).rounded()
+    }
+
     init(mode: EditorMode, size: CGFloat, face: BodyFace) {
         self.mode = mode
         self.face = face
@@ -50,8 +55,8 @@ struct EditorTheme {
             italic = Self.italic(of: regular)
             boldItalic = Self.italic(of: bold)
             lineHeight = (size * 26 / 15).rounded()
-            let zero = ("0" as NSString).size(withAttributes: [.font: regular]).width
-            measure = (68 * zero).rounded()
+            // Live's column, so switching modes never moves the text sideways.
+            measure = Self.liveMeasure(size: size, face: face)
             self.size = size
         case .live:
             // The body face at the Live size: 18 / 29 New York, 16 / 26 SF Pro at the default text size.
@@ -63,7 +68,7 @@ struct EditorTheme {
             italic = Self.italic(of: regular)
             boldItalic = Self.italic(of: bold)
             lineHeight = (liveSize * (face == .newYork ? 29 / 18 : 26 / 16)).rounded()
-            measure = (34 * liveSize).rounded()
+            measure = Self.liveMeasure(size: size, face: face)
             self.size = liveSize
         }
         self.lineHeight = lineHeight
@@ -97,8 +102,10 @@ struct EditorTheme {
     /// The `--code` fill behind inline code and code blocks.
     nonisolated static let codeFill = NSColor(name: "MilkweedCodeFill") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0x2A / 255, green: 0x2A / 255, blue: 0x2C / 255, alpha: 1)
-            : NSColor(srgbRed: 0xF3 / 255, green: 0xF3 / 255, blue: 0xF5 / 255, alpha: 1)
+            // Translucent, so the selection drawn beneath a code block still shows through it. Over the page these
+            // come to about #2A2A2C (dark) and #F3F3F5 (light).
+            ? NSColor(white: 1, alpha: 0.055)
+            : NSColor(srgbRed: 0x1E / 255, green: 0x1E / 255, blue: 0x50 / 255, alpha: 0.045)
     }
 }
 

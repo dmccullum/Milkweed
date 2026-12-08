@@ -10,10 +10,12 @@ import Foundation
 /// - Closed inline constructs (`**b**`, `*i*`, `~~s~~`, `` `c` ``, `[t](u)`, `<u>`) hide their markers. Unclosed ones
 ///   are plain text, which is what the parse says they are.
 /// - Line prefixes (`# `, `- `, `1. `, `> `, `- [ ] `) hide once they end in a space or tab, have text after them,
-///   or the caret is on another line: typing `#` shows `#`, typing the space converts.
+///   or the caret is on another line; a prefix being typed (`typingLine`) stays visible until the caret leaves.
 /// - A setext underline converts when the caret is off its line (typing `-` under a paragraph is usually a list).
-/// - Fenced code hides its fence lines; Mermaid and math blocks, front matter, tables, HTML, footnotes, math and
-///   link definitions stay as dimmed source (later milestones render them).
+/// - Fenced code hides its fence lines; Mermaid and math blocks, front matter, HTML, footnotes, math and link
+///   definitions stay as dimmed source (later milestones render them).
+/// - A GFM table hides its pipes, the spaces beside them and its delimiter row; each row is a line whose cells the
+///   editor lines up in columns (`LiveTable`).
 /// - `revealed` lists constructs (node ranges, or prefix-marker ranges) the user asked to see as typed (⌘Z right
 ///   after a conversion); their markers show dimmed and they get no style.
 public struct LivePresentation: Sendable, Equatable {
@@ -63,8 +65,41 @@ public struct LivePresentation: Sendable, Equatable {
         case source(monospaced: Bool)
         /// A thematic break, drawn as a rule.
         case rule
-        /// A hidden setext underline.
+        /// A hidden setext underline or table delimiter row.
         case collapsed
+        /// A row of a table; `Line.table` says which.
+        case tableRow(header: Bool)
+    }
+
+    /// A table as Live lays it out: every row's cells and the hidden runs (pipes and the spaces beside them)
+    /// between them. The editor measures the cells, sets column widths for the whole table and spaces the cells
+    /// with kerning on the last character of the hidden run before each one.
+    public struct Table: Sendable, Hashable {
+        public struct Cell: Sendable, Hashable {
+            /// The cell's text, without the spaces around it.
+            public var content: TextSpan
+            /// The hidden run after the cell (`|` and spaces), if any.
+            public var after: TextSpan?
+        }
+
+        public struct Row: Sendable, Hashable {
+            public var line: TextSpan
+            public var header: Bool
+            /// The hidden run before the first cell (indent, leading `|` and spaces), if any.
+            public var leading: TextSpan?
+            public var cells: [Cell]
+        }
+
+        public var range: TextSpan
+        public var alignments: [TableAlignment]
+        public var rows: [Row]
+        public var columns: Int { max(alignments.count, rows.map(\.cells.count).max() ?? 0) }
+    }
+
+    /// A table row's table and its index in `rows`.
+    public struct TableRowRef: Sendable, Hashable {
+        public var table: Table
+        public var row: Int
     }
 
     public struct Line: Sendable, Hashable {
@@ -75,6 +110,10 @@ public struct LivePresentation: Sendable, Equatable {
         public var listDepth: Int
         /// The bullet, number or checkbox to draw before the line (first line of a list item only).
         public var marker: ListMarker?
+        /// The first line of a code block's text, which carries the block's Copy button: the block's contents.
+        public var copySpan: TextSpan?
+        /// For a `.tableRow` line: the table and which row this is.
+        public var table: TableRowRef?
     }
 
     public var runs: [Run]
@@ -82,8 +121,11 @@ public struct LivePresentation: Sendable, Equatable {
 
     /// The presentation of the lines that `range` touches. `caret` is the insertion point when the selection is
     /// empty.
-    public init(tree: DocumentTree, text: NSString, range: TextSpan, caret: Int? = nil, revealed: Set<TextSpan> = []) {
-        var builder = LiveBuilder(text: text, caret: caret, revealed: revealed)
+    /// `typingLine` is the start of a line whose prefix the user is typing: its markers stay visible while the
+    /// caret is on it, so `#` can become `##`, and convert when the caret leaves.
+    public init(tree: DocumentTree, text: NSString, range: TextSpan, caret: Int? = nil, revealed: Set<TextSpan> = [],
+                typingLine: Int? = nil) {
+        var builder = LiveBuilder(text: text, caret: caret, revealed: revealed, typingLine: typingLine)
         for node in tree.nodes(touching: range) { builder.block(node, LiveBuilder.Context()) }
         runs = builder.runs
         lines = builder.lines(in: range)
@@ -103,20 +145,24 @@ private struct LiveBuilder {
         var quote = 0
         var list = 0
         var marker: LivePresentation.ListMarker?
+        var copySpan: TextSpan?
+        var table: LivePresentation.TableRowRef?
     }
 
     let text: NSString
     let length: Int
     let caret: Int?
     let revealed: Set<TextSpan>
+    let typingLine: Int?
     var runs: [LivePresentation.Run] = []
     var info: [Int: LineInfo] = [:]
 
-    init(text: NSString, caret: Int?, revealed: Set<TextSpan>) {
+    init(text: NSString, caret: Int?, revealed: Set<TextSpan>, typingLine: Int?) {
         self.text = text
         length = text.length
         self.caret = caret
         self.revealed = revealed
+        self.typingLine = typingLine
     }
 
     // MARK: Text
@@ -156,6 +202,7 @@ private struct LiveBuilder {
     /// A line prefix converts once it ends in whitespace, has text after it, or the caret is elsewhere.
     func converts(_ marker: Marker) -> Bool {
         if revealed.contains(marker.range) { return false }
+        if let typingLine, line(at: marker.range.location).start == typingLine, caretOnLine(of: marker.range.location) { return false }
         let r = marker.range
         if r.length > 0 {
             let last = char(r.end - 1)
@@ -183,7 +230,9 @@ private struct LiveBuilder {
 
     mutating func block(_ node: MarkdownNode, _ ctx: Context) {
         switch node.kind {
-        case .frontMatter, .table, .mathBlock, .htmlBlock:
+        case .table(let alignments):
+            table(node, alignments: alignments, ctx)
+        case .frontMatter, .mathBlock, .htmlBlock:
             source(node, ctx, monospaced: true)
         case .linkDefinition, .footnoteDefinition:
             source(node, ctx, monospaced: false)
@@ -291,6 +340,7 @@ private struct LiveBuilder {
             for (i, start) in starts.enumerated() {
                 setLines(TextSpan(location: start, length: 0), ctx, kind: .code(top: i == 0, bottom: i == starts.count - 1))
             }
+            if let first = starts.first { info[first, default: LineInfo()].copySpan = node.content }
             for marker in node.markers { add(marker.range, .dimmed) }
             add(node.range, .codeBlock)
             return
@@ -317,8 +367,58 @@ private struct LiveBuilder {
             for (i, start) in starts.enumerated() {
                 setLines(TextSpan(location: start, length: 0), ctx, kind: .code(top: false, bottom: close == nil && i == starts.count - 1))
             }
+            if let first = starts.first { info[first, default: LineInfo()].copySpan = node.content }
+            // Inside a list item each line starts with the item's indent, which isn't part of the code: hide it.
+            let indent = open.range.location - openLine.start
+            if indent > 0, ctx.quote == 0 {
+                for start in starts {
+                    var end = start
+                    while end < start + indent, end < length, char(end) == 32 || char(end) == 9 { end += 1 }
+                    add(TextSpan(start..<end), .hidden(.prefix))
+                }
+            }
         }
         add(node.content, .codeBlock)
+    }
+
+    mutating func table(_ node: MarkdownNode, alignments: [TableAlignment], _ ctx: Context) {
+        if revealed.contains(node.range) { return source(node, ctx, monospaced: true) }
+        var table = LivePresentation.Table(range: node.range, alignments: alignments, rows: [])
+        for row in node.children {
+            guard case .tableRow(let header) = row.kind else { continue }
+            let l = line(at: row.range.location)
+            var cells: [LivePresentation.Table.Cell] = []
+            var cursor = l.start
+            var leading: TextSpan?
+            for cell in row.children {
+                let content = cell.content
+                if content.location > cursor {
+                    let gap = TextSpan(cursor..<content.location)
+                    if cells.isEmpty { leading = gap } else { cells[cells.count - 1].after = gap }
+                }
+                cells.append(LivePresentation.Table.Cell(content: content, after: nil))
+                cursor = max(cursor, content.end)
+            }
+            if l.contentsEnd > cursor {
+                let gap = TextSpan(cursor..<l.contentsEnd)
+                if cells.isEmpty { leading = gap } else { cells[cells.count - 1].after = gap }
+            }
+            table.rows.append(LivePresentation.Table.Row(line: TextSpan(l.start..<l.contentsEnd), header: header,
+                                                          leading: leading, cells: cells))
+        }
+        for (index, row) in table.rows.enumerated() {
+            setLines(TextSpan(location: row.line.location, length: 0), ctx, kind: .tableRow(header: row.header))
+            info[row.line.location, default: LineInfo()].table = LivePresentation.TableRowRef(table: table, row: index)
+            if let leading = row.leading { add(leading, .hidden(.prefix)) }
+            for cell in row.cells { if let after = cell.after { add(after, .hidden(.trailing)) } }
+        }
+        for row in node.children { for cell in row.children { inlines(cell.children) } }
+        // The delimiter row: hidden with the line break before it, the line itself collapsed.
+        if let delimiter = node.markers.first(where: { $0.kind == .tableDelimiterRow }) {
+            let l = line(at: delimiter.range.location)
+            add(TextSpan(breakStart(before: l.start)..<l.contentsEnd), .hidden(.trailing))
+            setLines(TextSpan(location: l.start, length: 0), ctx, kind: .collapsed)
+        }
     }
 
     // MARK: Inlines
@@ -368,7 +468,8 @@ private struct LiveBuilder {
             let l = line(at: start)
             let entry = info[start]
             out.append(LivePresentation.Line(range: TextSpan(l.start..<l.end), kind: entry?.kind ?? .body,
-                                             quoteDepth: entry?.quote ?? 0, listDepth: entry?.list ?? 0, marker: entry?.marker))
+                                             quoteDepth: entry?.quote ?? 0, listDepth: entry?.list ?? 0, marker: entry?.marker,
+                                             copySpan: entry?.copySpan, table: entry?.table))
         }
         return out
     }

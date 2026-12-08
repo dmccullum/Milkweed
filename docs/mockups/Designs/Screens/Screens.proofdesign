@@ -1,0 +1,18 @@
+{
+  "proof": 2,
+  "type": "design",
+  "name": "Screens",
+  "kind": "mockup",
+  "format": "page",
+  "source": "screens.html",
+  "generated": true,
+  "root": ".",
+  "id": "01M9B9QH545JVMQ1N0XDHD5YNR",
+  "created": "2026-12-08T12:02:58-0500",
+  "parent": "01M9BM3EV6W6ECQ5B4XMH195XT",
+  "revision": "01M9BM3RF6SNFPYCME2R47PNJP",
+  "createdBy": {
+    "name": "Claude (Milkweed UI thread)",
+    "kind": "agent"
+  }
+}

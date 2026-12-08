@@ -1,0 +1,8 @@
+.build/
+build/
+.swiftpm/
+.DS_Store
+# Rendered mockup PNGs (~100 MB); regenerate with docs/mockups/build.py and render.swift.
+docs/mockups/review/
+xcuserdata/
+*.xcuserstate

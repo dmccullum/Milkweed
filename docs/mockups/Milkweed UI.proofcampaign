@@ -1,0 +1,29 @@
+{
+  "proof": 2,
+  "type": "campaign",
+  "name": "Milkweed UI",
+  "groups": [
+    {
+      "name": "Typography and modes",
+      "designs": [
+        "01M9B8PVAR9HG91TTMRB0EYX8Q",
+        "01M9B8PVASFAE3FAWVBXWA95YK"
+      ]
+    },
+    {
+      "name": "Screens",
+      "designs": [
+        "01M9B9QH545JVMQ1N0XDHD5YNR",
+        "01M9BKDHK64EA7C5NQMY62Y7BB"
+      ]
+    }
+  ],
+  "id": "01M9B8PVAT2N3CY30JGSWEJGYY",
+  "created": "2026-12-08T11:45:07-0500",
+  "parent": "01M9BM3EV7ZJW989EK6SM17G1T",
+  "revision": "01M9BM3RF65VNYTA6W994B7R1R",
+  "createdBy": {
+    "name": "Claude (Milkweed UI thread)",
+    "kind": "agent"
+  }
+}

@@ -1,0 +1,609 @@
+import AppKit
+import MilkweedCore
+
+// Live editing: the caret and selection never rest inside a hidden marker, arrow keys step over hidden markers as
+// one unit, deleting never leaves half a construct, the presets and inline styles edit the Markdown as one named
+// undo step each, and ⌘Z right after typing completes a construct shows its characters again. See LiveStyle.swift
+// for how markers are hidden.
+
+private let syntaxCharacters: Set<String> = ["*", "_", "`", "~", "[", "]", "(", ")"]
+
+extension MarkdownEditor {
+    var isLive: Bool { mode == .live && tree != nil }
+
+    // MARK: Hidden runs
+
+    private var text: NSString { storage.mutableString }
+
+    /// The `LivePresentation.Edge` of the hidden character at `i`, or nil when it shows.
+    func hiddenEdge(_ i: Int) -> Int? {
+        guard i >= 0, i < storage.length else { return nil }
+        return storage.attribute(.milkweedHidden, at: i, effectiveRange: nil) as? Int
+    }
+
+    /// The positions that look the same as `p`: every character between them is hidden.
+    func slot(_ p: Int) -> (start: Int, end: Int) {
+        var a = p, b = p
+        while a > 0, hiddenEdge(a - 1) != nil { a -= 1 }
+        while b < storage.length, hiddenEdge(b) != nil { b += 1 }
+        return (a, b)
+    }
+
+    public func isStrictlyInsideHidden(_ p: Int) -> Bool {
+        guard let before = hiddenEdge(p - 1) else { return false }
+        return hiddenEdge(p) == before
+    }
+
+    private func isBreak(_ i: Int) -> Bool {
+        guard i >= 0, i < storage.length else { return false }
+        let c = text.character(at: i)
+        return c == 10 || c == 13
+    }
+
+    /// Where the caret rests among positions that look the same: after line prefixes, before opening markers,
+    /// after closing markers (so typing next to a styled word is plain), but before a hidden line end.
+    func restingPosition(_ p: Int) -> Int {
+        let (a, b) = slot(p)
+        guard a < b else { return p }
+        var q = a
+        for i in a..<b where hiddenEdge(i) == LivePresentation.Edge.prefix.rawValue { q = i + 1 }
+        var j = q, crossesBreak = false
+        while j < b, hiddenEdge(j) == LivePresentation.Edge.trailing.rawValue {
+            if isBreak(j) { crossesBreak = true }
+            j += 1
+        }
+        return crossesBreak ? q : j
+    }
+
+    /// One visible character right or left of `p`, hidden runs crossed as part of the step.
+    func step(from p: Int, left: Bool) -> Int {
+        let (a, b) = slot(p)
+        if left {
+            guard a > 0 else { return restingPosition(p) }
+            return restingPosition(text.rangeOfComposedCharacterSequence(at: a - 1).location)
+        }
+        guard b < storage.length else { return restingPosition(p) }
+        return restingPosition(NSMaxRange(text.rangeOfComposedCharacterSequence(at: b)))
+    }
+
+    /// `p` moved out of a hidden run, if it is inside one.
+    func outsideHidden(_ p: Int, left: Bool) -> Int {
+        guard isStrictlyInsideHidden(p) else { return p }
+        var q = p
+        while isStrictlyInsideHidden(q) { q += left ? -1 : 1 }
+        return q
+    }
+
+    // MARK: Selection
+
+    func snapSelection(from old: [NSValue], to new: [NSValue]) -> [NSValue] {
+        guard isLive, !textView.isPerformingEdit, new.count == 1, let o = old.first?.rangeValue else { return new }
+        let n = new[0].rangeValue
+        func caret(_ p: Int) -> [NSValue] { [NSValue(range: NSRange(location: p, length: 0))] }
+        func range(_ a: Int, _ b: Int) -> [NSValue] { [NSValue(range: NSRange(location: min(a, b), length: abs(b - a)))] }
+
+        if let command = textView.currentCommand {
+            let name = NSStringFromSelector(command)
+            let left = ["Left", "Backward", "Up", "Beginning"].contains { name.contains($0) }
+            let extending = name.hasSuffix("AndModifySelection:")
+            let base = name.replacingOccurrences(of: "AndModifySelection", with: "")
+            let characterMove = ["moveLeft:", "moveRight:", "moveBackward:", "moveForward:"].contains(base)
+            if !extending {
+                if characterMove, o.length == 0, n.length == 0 { return caret(step(from: o.location, left: left)) }
+                if n.length == 0 { return caret(restingPosition(outsideHidden(n.location, left: left))) }
+                return range(outsideHidden(n.location, left: true), outsideHidden(NSMaxRange(n), left: false))
+            }
+            let anchor: Int, movingFrom: Int, movingTo: Int
+            if o.length == 0 {
+                anchor = o.location
+                movingFrom = o.location
+                movingTo = n.location == o.location ? NSMaxRange(n) : n.location
+            } else if n.location != o.location, NSMaxRange(n) == NSMaxRange(o) {
+                anchor = NSMaxRange(o); movingFrom = o.location; movingTo = n.location
+            } else if n.location == o.location, NSMaxRange(n) != NSMaxRange(o) {
+                anchor = o.location; movingFrom = NSMaxRange(o); movingTo = NSMaxRange(n)
+            } else {
+                return range(outsideHidden(n.location, left: true), outsideHidden(NSMaxRange(n), left: false))
+            }
+            let moved = characterMove ? step(from: movingFrom, left: left) : restingPosition(outsideHidden(movingTo, left: left))
+            return range(anchor, moved)
+        }
+        if textView.isTrackingMouse {
+            if n.length == 0 { return caret(restingPosition(n.location)) }
+            return range(restingPosition(outsideHidden(n.location, left: true)), restingPosition(outsideHidden(NSMaxRange(n), left: false)))
+        }
+        // Programmatic (typing, undo, the outline): only out of a hidden run.
+        if n.length == 0 { return caret(settledCaret(n.location)) }
+        return range(outsideHidden(n.location, left: true), outsideHidden(NSMaxRange(n), left: false))
+    }
+
+    /// A caret inside a hidden run, or in front of a hidden line prefix (a line start), moves to where typing
+    /// shows: typing at a heading's start must give `# XTitle`, not `X# Title`.
+    func settledCaret(_ p: Int) -> Int {
+        if isStrictlyInsideHidden(p) || hiddenEdge(p) == LivePresentation.Edge.prefix.rawValue { return restingPosition(p) }
+        return p
+    }
+
+    /// After a mode change or a load: the selection out of any hidden run.
+    public func settleSelection() {
+        guard isLive else { return }
+        let r = textView.selectedRange()
+        let start = r.length == 0 ? settledCaret(r.location) : outsideHidden(r.location, left: true)
+        let end = r.length == 0 ? start : outsideHidden(NSMaxRange(r), left: false)
+        guard start != r.location || end != NSMaxRange(r) else { return }
+        withoutSnapping { textView.setSelectedRange(NSRange(location: start, length: end - start)) }
+    }
+
+    func withoutSnapping(_ body: () -> Void) {
+        let saved = textView.isPerformingEdit
+        textView.isPerformingEdit = true
+        body()
+        textView.isPerformingEdit = saved
+    }
+
+    /// The caret changed line: pending syntax on the old line settles as plain text, and the lines around both
+    /// restyle (setext underlines and bare prefixes wait for the caret to leave).
+    func caretMoved() {
+        guard isLive else { caretLine = nil; return }
+        let selection = textView.selectedRange()
+        let line = lineRange(NSRange(location: selection.location, length: 0))
+        guard line != caretLine else { return }
+        let old = caretLine
+        caretLine = line
+        pending.removeAll()
+        for r in [old, line].compactMap({ $0 }) {
+            let previous = r.location > 0 ? lineRange(NSRange(location: r.location - 1, length: 0)).location : r.location
+            let next = NSMaxRange(r) < storage.length ? NSMaxRange(lineRange(NSRange(location: NSMaxRange(r), length: 0))) : NSMaxRange(r)
+            apply(NSRange(location: previous, length: min(storage.length, next) - previous))
+        }
+    }
+
+    // MARK: Edits
+
+    /// Keeps the reveal set and pending syntax positions on their characters through an edit.
+    func shiftLiveState(editedRange: NSRange, delta: Int) {
+        guard !revealed.isEmpty || !pending.isEmpty else { return }
+        let oldEnd = NSMaxRange(editedRange) - delta
+        revealed = Set(revealed.compactMap { span in
+            if span.end <= editedRange.location { return span }
+            if span.location >= oldEnd { return span.shifted(by: delta) }
+            return nil
+        })
+        pending = pending.compactMap { p in p < editedRange.location ? p : p >= oldEnd ? p + delta : nil }
+    }
+
+    /// Called by the text view before an edit it makes for the user. Returns the edit Live makes instead, when the
+    /// user's edit would cut a construct (`MarkdownFormatting.protectedEdit`); nil to let it through.
+    func protect(_ range: NSRange, replacement: String) -> (range: NSRange, replacement: String, caret: Int)? {
+        guard isLive, let tree else { return nil }
+        let start = outsideHidden(range.location, left: true), end = outsideHidden(NSMaxRange(range), left: false)
+        let widened = TextSpan(start..<max(start, end))
+        let edit = MarkdownFormatting.protectedEdit(range: widened, replacement: replacement, in: text, tree: tree)
+        if replacement.rangeOfCharacter(from: .newlines) == nil, !replacement.isEmpty {
+            typed = (edit.range.location, replacement)
+        }
+        guard edit.range.nsRange != range || edit.replacement != replacement else { return nil }
+        return (edit.range.nsRange, edit.replacement, edit.range.location + replacement.utf16.count)
+    }
+
+    /// Dims syntax characters just typed (`*`, `` ` ``, `[` …) while they are still plain text.
+    func notePendingSyntax() {
+        guard isLive, let typed, syntaxCharacters.contains(typed.text) else { return }
+        pending.append(typed.location)
+        pendingRestyleLine(typed.location)
+    }
+
+    private func pendingRestyleLine(_ location: Int) {
+        flushRestyle()
+        apply(lineRange(NSRange(location: location, length: 0)))
+    }
+
+    /// After a keystroke: if it completed a construct, ⌘Z will show its characters again.
+    func noteConversion() {
+        defer { typed = nil }
+        guard isLive, let tree, let typed else { return }
+        let end = typed.location + typed.text.utf16.count
+        guard let conversion = MarkdownFormatting.conversion(endingAt: end, in: text, tree: tree) else { return }
+        DispatchQueue.main.async { [weak self] in self?.registerReveal(conversion) }
+    }
+
+    /// Registers after the keystroke's own undo group has closed, so ⌘Z shows the characters before it removes
+    /// the keystroke. Waits (a few ms at a time) while that group is still open.
+    private func registerReveal(_ conversion: Conversion, attempts: Int = 20) {
+        guard let undoManager = textView.undoManager else { return }
+        if undoManager.groupingLevel > 0 {
+            guard attempts > 0 else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+                self?.registerReveal(conversion, attempts: attempts - 1)
+            }
+            return
+        }
+        // Only the latest conversion can be shown as typed (typing `**b**` completes `*b*` first).
+        if let conversionToken { undoManager.removeAllActions(withTarget: conversionToken) }
+        let token = NSObject()
+        conversionToken = token
+        textView.breakUndoCoalescing()
+        undoManager.beginUndoGrouping()
+        undoManager.registerUndo(withTarget: token) { [weak self] _ in
+            self?.setRevealed(conversion.spans, true, name: conversion.name, token: token)
+        }
+        undoManager.setActionName(conversion.name)
+        undoManager.endUndoGrouping()
+    }
+
+    /// Shows (`on`) or hides again the markers of converted constructs; each is the undo of the other.
+    func setRevealed(_ spans: [TextSpan], _ on: Bool, name: String, token: NSObject) {
+        if on { revealed.formUnion(spans) } else { revealed.subtract(spans) }
+        textView.undoManager?.registerUndo(withTarget: token) { [weak self] _ in
+            self?.setRevealed(spans, !on, name: name, token: token)
+        }
+        textView.undoManager?.setActionName(name)
+        for span in spans { apply(lineRange(span.nsRange)) }
+        settleSelection()
+    }
+
+    /// Replaces text as one named undo step (“Undo Bold”), then selects `change.selection`.
+    public func perform(_ change: TextChange, actionName: String) {
+        guard !change.isSelectionOnly else {
+            withoutSnapping { textView.setSelectedRange(change.selection.nsRange) }
+            return
+        }
+        let undoManager = textView.undoManager
+        textView.breakUndoCoalescing()
+        undoManager?.beginUndoGrouping()
+        textView.isPerformingEdit = true
+        if textView.shouldChangeText(in: change.range.nsRange, replacementString: change.replacement) {
+            storage.replaceCharacters(in: change.range.nsRange, with: change.replacement)
+            textView.didChangeText()
+        }
+        textView.setSelectedRange(change.selection.nsRange)
+        textView.isPerformingEdit = false
+        undoManager?.setActionName(actionName)
+        undoManager?.endUndoGrouping()
+        textView.breakUndoCoalescing()
+        settleSelection()
+    }
+
+    // MARK: Delete and Return
+
+    /// Delete with an empty selection in Live. True when handled here; false lets the text view delete the
+    /// character before the (possibly moved) caret, through edit protection.
+    func liveDeleteBackward() -> Bool {
+        guard isLive, !textView.hasMarkedText() else { return false }
+        let selection = textView.selectedRange()
+        guard selection.length == 0 else { return false }
+        let o = selection.location
+        let (a, b) = slot(o)
+        if a < b {
+            var prefixStart: Int?, prefixEnd: Int?
+            for i in a..<b where hiddenEdge(i) == LivePresentation.Edge.prefix.rawValue {
+                if prefixEnd != i { prefixStart = i }
+                prefixEnd = i + 1
+            }
+            if let prefixStart, let prefixEnd, o >= prefixEnd {
+                // At the start of a line's text: remove the line's innermost style, as Notes does.
+                let first = text.character(at: prefixStart)
+                if first == 96 || first == 126 {
+                    if let change = MarkdownFormatting.apply(.monospaced, selection: TextSpan(location: o, length: 0), in: text, tree: tree) {
+                        perform(change, actionName: BlockStyle.monospaced.name)
+                    }
+                } else if let change = MarkdownFormatting.removeInnermostPrefix(atLineOf: o, in: text) {
+                    perform(change, actionName: "Delete")
+                } else {
+                    perform(TextChange(range: TextSpan(prefixStart..<prefixEnd), replacement: "", selection: TextSpan(location: prefixStart, length: 0)), actionName: "Delete")
+                }
+                return true
+            }
+            guard a > 0 else { return true }
+            if a != o { withoutSnapping { textView.setSelectedRange(NSRange(location: a, length: 0)) } }
+        }
+        return false
+    }
+
+    /// Forward Delete with an empty selection in Live. Joining a line to a styled next line drops that line's prefix.
+    func liveDeleteForward() -> Bool {
+        guard isLive, !textView.hasMarkedText() else { return false }
+        let selection = textView.selectedRange()
+        guard selection.length == 0 else { return false }
+        let (_, b) = slot(selection.location)
+        guard b < storage.length else { return true }
+        if isBreak(b) {
+            let next = NSMaxRange(text.rangeOfComposedCharacterSequence(at: b))
+            let (na, nb) = slot(next)
+            var prefixEnd: Int?
+            if na == next { for i in next..<nb where hiddenEdge(i) == LivePresentation.Edge.prefix.rawValue { prefixEnd = i + 1 } }
+            if let prefixEnd {
+                perform(TextChange(range: TextSpan(b..<prefixEnd), replacement: "", selection: TextSpan(location: b, length: 0)), actionName: "Delete")
+                return true
+            }
+        }
+        if b != selection.location { withoutSnapping { textView.setSelectedRange(NSRange(location: b, length: 0)) } }
+        return false
+    }
+
+    /// Return in Live: continues or ends a list or quote. False for an ordinary line break.
+    func liveNewline() -> Bool {
+        guard isLive, !textView.hasMarkedText() else { return false }
+        let selection = textView.selectedRange()
+        guard selection.length == 0,
+              let change = MarkdownFormatting.newline(at: selection.location, in: text, tree: tree, newline: textView.newline) else { return false }
+        textView.breakUndoCoalescing()
+        textView.isPerformingEdit = true
+        if textView.shouldChangeText(in: change.range.nsRange, replacementString: change.replacement) {
+            storage.replaceCharacters(in: change.range.nsRange, with: change.replacement)
+            textView.didChangeText()
+        }
+        textView.setSelectedRange(change.selection.nsRange)
+        textView.isPerformingEdit = false
+        return true
+    }
+
+    // MARK: Commands
+
+    /// Applies a preset to the selected lines, or removes it (Format menu, Aa popover, shortcuts).
+    public func applyBlockStyle(_ style: BlockStyle) {
+        guard let change = MarkdownFormatting.apply(style, selection: TextSpan(textView.selectedRange()), in: text, tree: tree) else { return }
+        perform(change, actionName: style.name)
+    }
+
+    /// Bold, Italic, Strikethrough or Code on the selection, or off.
+    public func toggleInlineStyle(_ style: InlineStyle) {
+        guard let tree, let change = MarkdownFormatting.toggle(style, selection: TextSpan(textView.selectedRange()), in: text, tree: tree) else { return }
+        if change.isSelectionOnly { return perform(change, actionName: style.name) }
+        perform(change, actionName: style.name)
+        // An empty pair (`****`) waits, dimmed, for the text typed into it.
+        if change.replacement == style.delimiter + style.delimiter {
+            pending += (0..<change.replacement.utf16.count).map { change.range.location + $0 }
+            apply(lineRange(NSRange(location: change.range.location, length: 0)))
+        }
+    }
+
+    /// The link at the selection, for the Link… sheet.
+    public func linkAtSelection() -> LinkInfo? {
+        guard let tree else { return nil }
+        return MarkdownFormatting.link(at: TextSpan(textView.selectedRange()), in: text, tree: tree)
+    }
+
+    public func setLink(_ url: String) {
+        guard let tree, let change = MarkdownFormatting.setLink(url, selection: TextSpan(textView.selectedRange()), in: text, tree: tree) else { return }
+        perform(change, actionName: "Link")
+    }
+
+    public func removeLink() {
+        guard let tree, let change = MarkdownFormatting.removeLink(selection: TextSpan(textView.selectedRange()), in: text, tree: tree) else { return }
+        perform(change, actionName: "Remove Link")
+    }
+
+    /// Toggles the checkbox of the task item on the line holding `location`.
+    @discardableResult
+    public func toggleTask(at location: Int) -> Bool {
+        guard let tree, let change = MarkdownFormatting.toggleTask(at: location, selection: TextSpan(textView.selectedRange()), in: text, tree: tree) else { return false }
+        perform(change, actionName: change.replacement == "x" ? "Check" : "Uncheck")
+        return true
+    }
+
+    /// Link… (⌘K): a sheet asking for the URL; Remove Link when the selection is in one.
+    public func showLinkSheet() {
+        guard let window = textView.window, tree != nil else { return }
+        let existing = linkAtSelection()
+        let alert = NSAlert()
+        alert.messageText = existing == nil ? "Add Link" : "Edit Link"
+        alert.informativeText = existing == nil ? "Enter the address the selected text links to." : "Change the address “\(existing!.text)” links to."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        field.placeholderString = "https://"
+        field.stringValue = existing?.url ?? ""
+        alert.accessoryView = field
+        alert.addButton(withTitle: existing == nil ? "Add Link" : "Update Link")
+        alert.addButton(withTitle: "Cancel")
+        if existing != nil { alert.addButton(withTitle: "Remove Link") }
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if response == .alertFirstButtonReturn { self.setLink(field.stringValue) }
+                else if response == .alertThirdButtonReturn { self.removeLink() }
+                window.makeFirstResponder(self.textView)
+            }
+        }
+    }
+
+    // MARK: Pointer
+
+    /// The link destination under `point` (view coordinates), for ⌘-click.
+    func link(at point: NSPoint) -> URL? {
+        let index = textView.characterIndexForInsertion(at: point)
+        for i in [index, index - 1] where i >= 0 && i < storage.length {
+            if let url = storage.attribute(.milkweedLink, at: i, effectiveRange: nil) as? String {
+                // Relative paths and #anchors resolve against the document's folder.
+                let base = textView.window.flatMap { NSDocumentController.shared.document(for: $0)?.fileURL }
+                return URL(string: url, relativeTo: base)?.absoluteURL
+                    ?? URL(string: url.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? "", relativeTo: base)?.absoluteURL
+            }
+        }
+        return nil
+    }
+
+    /// Toggles a checkbox if `point` (view coordinates) is on one.
+    func toggleCheckbox(at point: NSPoint) -> Bool {
+        guard isLive, let textLayout = textView.textLayoutManager else { return false }
+        let origin = textView.textContainerOrigin
+        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard let fragment = textLayout.textLayoutFragment(for: local) as? LiveLayoutFragment,
+              var box = fragment.checkboxRect else { return false }
+        box.origin.x += fragment.layoutFragmentFrame.minX
+        box.origin.y += fragment.layoutFragmentFrame.minY
+        guard box.insetBy(dx: -4, dy: -4).contains(local) else { return false }
+        let location = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
+        return toggleTask(at: location)
+    }
+
+    /// The checkbox frame of the task item at `location`, in view coordinates (self-test).
+    public func checkboxFrame(at location: Int) -> NSRect? {
+        guard let textLayout = textView.textLayoutManager,
+              let target = contentStorage.location(contentStorage.documentRange.location, offsetBy: location) else { return nil }
+        var rect: NSRect?
+        textLayout.enumerateTextLayoutFragments(from: target, options: [.ensuresLayout]) { fragment in
+            if let live = fragment as? LiveLayoutFragment, var box = live.checkboxRect {
+                box.origin.x += fragment.layoutFragmentFrame.minX + textView.textContainerOrigin.x
+                box.origin.y += fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y
+                rect = box
+            }
+            return false
+        }
+        return rect
+    }
+
+    // MARK: Pasteboard
+
+    /// Live's copy: the Markdown as plain text, the rendered text (markers left out) as RTF.
+    func pasteboardContents(for range: NSRange) -> (markdown: String, rtf: Data?)? {
+        guard isLive, let tree, range.length > 0 else { return nil }
+        let markdown = MarkdownFormatting.markdown(for: TextSpan(range), in: text, tree: tree)
+        let rendered = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+        var hidden: [NSRange] = []
+        rendered.enumerateAttribute(.milkweedHidden, in: NSRange(location: 0, length: rendered.length)) { value, r, _ in
+            if value != nil { hidden.append(r) }
+        }
+        for r in hidden.reversed() { rendered.deleteCharacters(in: r) }
+        let all = NSRange(location: 0, length: rendered.length)
+        for key in [NSAttributedString.Key.milkweedHidden, .milkweedLink, .milkweedDecoration] { rendered.removeAttribute(key, range: all) }
+        let rtf = rendered.rtf(from: all, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        return (markdown, rtf)
+    }
+}
+
+// MARK: - The text view's side of Live
+
+extension MarkdownTextView {
+    override public func doCommand(by selector: Selector) {
+        let saved = currentCommand
+        currentCommand = selector
+        super.doCommand(by: selector)
+        currentCommand = saved
+    }
+
+    override public func deleteBackward(_ sender: Any?) {
+        if editor?.liveDeleteBackward() == true { return }
+        super.deleteBackward(sender)
+    }
+
+    override public func deleteForward(_ sender: Any?) {
+        if editor?.liveDeleteForward() == true { return }
+        super.deleteForward(sender)
+    }
+
+    override public func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        guard !isPerformingEdit, let editor, affectedRanges.count == 1, let strings = replacementStrings, strings.count == 1,
+              !hasMarkedText(), let edit = editor.protect(affectedRanges[0].rangeValue, replacement: strings[0]) else {
+            return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+        }
+        // Live makes a different edit (one that keeps the construct whole) and tells the caller not to make its own.
+        isPerformingEdit = true
+        defer { isPerformingEdit = false }
+        if super.shouldChangeText(inRanges: [NSValue(range: edit.range)], replacementStrings: [edit.replacement]) {
+            textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
+            didChangeText()
+            setSelectedRange(NSRange(location: edit.caret, length: 0))
+        }
+        return false
+    }
+
+    override public var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        editor?.isLive == true ? [.rtf, .string] : super.writablePasteboardTypes
+    }
+
+    override public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard let contents = editor?.pasteboardContents(for: selectedRange()) else {
+            return super.writeSelection(to: pboard, types: types)
+        }
+        let declared = types.filter { $0 == .string || $0 == .rtf }
+        pboard.declareTypes(declared.isEmpty ? [.string] : declared, owner: nil)
+        pboard.setString(contents.markdown, forType: .string)
+        if declared.contains(.rtf), let rtf = contents.rtf { pboard.setData(rtf, forType: .rtf) }
+        return true
+    }
+
+    override public func mouseDown(with event: NSEvent) {
+        if let editor, editor.isLive {
+            let point = convert(event.locationInWindow, from: nil)
+            if event.modifierFlags.contains(.command), let url = editor.link(at: point) {
+                NSWorkspace.shared.open(url)
+                return
+            }
+            if editor.toggleCheckbox(at: point) { return }
+        }
+        isTrackingMouse = true
+        super.mouseDown(with: event)
+        isTrackingMouse = false
+    }
+
+    override public func menu(for event: NSEvent) -> NSMenu? {
+        guard editor?.isLive == true else { return super.menu(for: event) }
+        // FAMILY context-menu order: the pasteboard group, then Link…, Bold, Italic, Style ▸. No item images.
+        let menu = NSMenu(title: "Text")
+        menu.autoenablesItems = false
+        // Own selectors: macOS 26 attaches symbols to items whose action is cut:, copy: or paste:.
+        menu.addItem(withTitle: "Cut", action: #selector(milkweedCut(_:)), keyEquivalent: "").isEnabled = selectedRange().length > 0
+        menu.addItem(withTitle: "Copy", action: #selector(milkweedCopy(_:)), keyEquivalent: "").isEnabled = selectedRange().length > 0
+        menu.addItem(withTitle: "Paste", action: #selector(milkweedPaste(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Link…", action: #selector(milkweedLink(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Bold", action: #selector(milkweedBold(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Italic", action: #selector(milkweedItalic(_:)), keyEquivalent: "")
+        let style = NSMenu(title: "Style")
+        for preset in BlockStyle.allCases {
+            style.addItem(withTitle: preset.name, action: Self.selector(for: preset), keyEquivalent: "")
+        }
+        let styleItem = NSMenuItem(title: "Style", action: nil, keyEquivalent: "")
+        styleItem.submenu = style
+        menu.addItem(styleItem)
+        for item in menu.items { item.target = item.action == nil ? nil : self }
+        for item in style.items { item.target = self }
+        // macOS 26 gives Cut, Copy and Paste their symbols automatically.
+        for item in menu.items + style.items { item.image = nil }
+        return menu
+    }
+
+    // MARK: Format actions (Format menu, Aa popover, context menu)
+
+    public static func selector(for style: BlockStyle) -> Selector {
+        switch style {
+        case .title: #selector(milkweedTitle(_:))
+        case .heading: #selector(milkweedHeading(_:))
+        case .subheading: #selector(milkweedSubheading(_:))
+        case .body: #selector(milkweedBody(_:))
+        case .monospaced: #selector(milkweedMonospaced(_:))
+        case .bulletedList: #selector(milkweedBulletedList(_:))
+        case .numberedList: #selector(milkweedNumberedList(_:))
+        case .checklist: #selector(milkweedChecklist(_:))
+        case .blockQuote: #selector(milkweedBlockQuote(_:))
+        }
+    }
+
+    public static func selector(for style: InlineStyle) -> Selector {
+        switch style {
+        case .bold: #selector(milkweedBold(_:))
+        case .italic: #selector(milkweedItalic(_:))
+        case .strikethrough: #selector(milkweedStrikethrough(_:))
+        case .code: #selector(milkweedCode(_:))
+        }
+    }
+
+    @objc public func milkweedTitle(_ sender: Any?) { editor?.applyBlockStyle(.title) }
+    @objc public func milkweedHeading(_ sender: Any?) { editor?.applyBlockStyle(.heading) }
+    @objc public func milkweedSubheading(_ sender: Any?) { editor?.applyBlockStyle(.subheading) }
+    @objc public func milkweedBody(_ sender: Any?) { editor?.applyBlockStyle(.body) }
+    @objc public func milkweedMonospaced(_ sender: Any?) { editor?.applyBlockStyle(.monospaced) }
+    @objc public func milkweedBulletedList(_ sender: Any?) { editor?.applyBlockStyle(.bulletedList) }
+    @objc public func milkweedNumberedList(_ sender: Any?) { editor?.applyBlockStyle(.numberedList) }
+    @objc public func milkweedChecklist(_ sender: Any?) { editor?.applyBlockStyle(.checklist) }
+    @objc public func milkweedBlockQuote(_ sender: Any?) { editor?.applyBlockStyle(.blockQuote) }
+    @objc public func milkweedBold(_ sender: Any?) { editor?.toggleInlineStyle(.bold) }
+    @objc public func milkweedItalic(_ sender: Any?) { editor?.toggleInlineStyle(.italic) }
+    @objc public func milkweedStrikethrough(_ sender: Any?) { editor?.toggleInlineStyle(.strikethrough) }
+    @objc public func milkweedCode(_ sender: Any?) { editor?.toggleInlineStyle(.code) }
+    @objc func milkweedCut(_ sender: Any?) { cut(sender) }
+    @objc func milkweedCopy(_ sender: Any?) { copy(sender) }
+    @objc func milkweedPaste(_ sender: Any?) { paste(sender) }
+    @objc public func milkweedLink(_ sender: Any?) { editor?.showLinkSheet() }
+}

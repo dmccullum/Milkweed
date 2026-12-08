@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en-US"><head><meta charset="utf-8"><title>Milkweed About</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#d9d9de}
+body{font-family:-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.frame{position:relative;width:1440px;height:960px;overflow:hidden;margin:0 0 40px 0}
+.frame.light{--bg:#ffffff;--fg:#1d1d1f;--fg2:rgba(0,0,0,.55);--fg3:rgba(0,0,0,.32);--rule:rgba(0,0,0,.1);
+  --side:rgba(246,246,248,.78);--glass:rgba(255,255,255,.62);--glassedge:rgba(255,255,255,.9);--code:#f5f5f7;
+  --desk:linear-gradient(135deg,#e9e4ee 0%,#d8dde6 55%,#e6e1da 100%);--paper:#fff;--deskflat:#e8e8ec}
+.frame.dark{--bg:#1e1e1e;--fg:rgba(255,255,255,.88);--fg2:rgba(255,255,255,.55);--fg3:rgba(255,255,255,.3);--rule:rgba(255,255,255,.12);
+  --side:rgba(40,40,42,.78);--glass:rgba(60,60,64,.55);--glassedge:rgba(255,255,255,.14);--code:#2a2a2c;
+  --desk:linear-gradient(135deg,#2a2233 0%,#1b2230 55%,#2b2620 100%);--paper:#262628;--deskflat:#151516}
+.frame{background:var(--desk);color:var(--fg)}
+.label{position:absolute;z-index:9;left:28px;top:22px;font:600 15px/1 -apple-system,system-ui;color:var(--fg);letter-spacing:.01em}
+.label small{font-weight:400;color:var(--fg2);margin-left:10px}
+/* window */
+.win{position:absolute;left:60px;top:76px;width:1320px;height:860px;border-radius:26px;background:var(--bg);
+  box-shadow:0 0 0 .5px rgba(0,0,0,.25),0 30px 80px rgba(0,0,0,.28);overflow:hidden}
+.dark .win{box-shadow:0 0 0 .5px rgba(255,255,255,.18),0 30px 80px rgba(0,0,0,.6)}
+.side{position:absolute;left:8px;top:8px;bottom:8px;width:236px;border-radius:18px;background:var(--side);
+  -webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px);box-shadow:inset 0 0 0 .5px var(--glassedge)}
+.lights{position:absolute;left:22px;top:22px;display:flex;gap:9px}
+.lights i{width:13px;height:13px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.side h6{position:absolute;top:64px;left:18px;font:600 11px/1 -apple-system;color:var(--fg3);letter-spacing:.02em}
+.outline{position:absolute;top:84px;left:8px;right:8px;list-style:none;font:13px/1.25 -apple-system}
+.outline li{padding:6px 10px;border-radius:8px;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.outline li.l2{padding-left:24px;color:var(--fg2)}
+.outline li.on{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);font-weight:600}
+.side .count{position:absolute;bottom:16px;left:18px;font:11px/1 -apple-system;color:var(--fg3)}
+/* toolbar */
+.tb{position:absolute;left:252px;right:0;top:0;height:60px;display:flex;align-items:center;padding:0 14px 0 16px;gap:12px}
+.glass{background:var(--glass);-webkit-backdrop-filter:blur(20px) saturate(1.6);backdrop-filter:blur(20px) saturate(1.6);
+  box-shadow:inset 0 0 0 .5px var(--glassedge),0 1px 6px rgba(0,0,0,.08);border-radius:999px}
+.tbtn{height:36px;min-width:36px;display:flex;align-items:center;justify-content:center;color:var(--fg2);font:15px/1 -apple-system}
+.title{display:flex;flex-direction:column;justify-content:center;margin-left:4px}
+.title b{font:600 14px/1.15 -apple-system;color:var(--fg)}
+.title span{font:12px/1.2 -apple-system;color:var(--fg2)}
+.spacer{flex:1}
+.seg{display:flex;height:36px;padding:3px;gap:2px}
+.seg span{padding:0 15px;display:flex;align-items:center;border-radius:999px;font:500 13px/1 -apple-system;color:var(--fg)}
+.seg span.on{background:var(--accent);color:#fff}
+.dark .seg span.on{color:#1e1e1e}
+svg.ic{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+/* content area */
+.content{position:absolute;left:252px;right:0;top:60px;bottom:0;overflow:hidden}
+.col{position:relative;width:68ch;margin:28px auto 0}
+.frame.light{--accent:#4C7D0E}.frame.dark{--accent:#8FCC2C}
+.light{--abg:#f6f6f8;--silk:#6CA215;--seed:#4C7D0E}.dark{--abg:#262628;--silk:#a8d65a;--seed:#8FCC2C}
+.about{zoom:1.45;position:absolute;left:150px;top:96px;width:400px;border-radius:22px;background:var(--abg);text-align:center;
+  box-shadow:0 0 0 .5px rgba(0,0,0,.25),0 30px 80px rgba(0,0,0,.28);font:13px/1.35 -apple-system,system-ui;color:var(--fg);padding:36px 32px 24px;position:absolute}
+.about .lights{position:absolute;left:16px;top:16px}.about .lights i:nth-child(2),.about .lights i:nth-child(3){background:var(--rule)}
+.about .icon{width:96px;height:96px;display:block;margin:0 auto}
+.about .nm{font:700 22px/1.2 -apple-system,system-ui;margin-top:8px}
+.about .sig{margin-top:18px;position:relative}
+.about .ver{margin-top:20px;color:var(--fg2);font-size:12.5px}
+.about .cp{color:var(--fg2);font-size:12.5px;margin-top:4px}
+.about .links{margin-top:14px;display:flex;justify-content:center;gap:16px;font-size:12.5px;color:var(--accent)}
+.sigline{white-space:nowrap;font-size:16px;line-height:1.5;padding:10px 14px;border-radius:10px;background:var(--code);display:inline-block}
+.sigline.src{font-family:ui-monospace,'SF Mono',monospace;font-size:13px}
+.sigline .mk{color:var(--accent);opacity:.6}
+.light .sigline.src{background:#ececef}
+.note .sigline.live{color:var(--fg)}
+.sigline.live{font-family:ui-serif,'New York',serif;font-size:17px}
+.sighint{font-size:11px;color:var(--fg3);margin-top:6px}
+.pod{position:relative;height:120px}
+.pod .s{position:absolute}
+.note{position:absolute;right:60px;top:150px;width:330px;font:13px/1.5 -apple-system,system-ui;color:var(--fg2)}
+.note > b{color:var(--fg);display:block;margin-bottom:4px;font-size:14px}
+</style></head>
+<body>
+<section class="frame light" id="about-light" data-format="mac-1440x960"><div class="label">About A · Source to Live<small>Light. F7 order: icon, name, signature, version, copyright, links. 400 wide.</small></div><div class="about"><div class="lights"><i></i><i></i><i></i></div><img class="icon" src="assets/Milkweed-light-256.png"><div class="nm">Milkweed</div>
+<div class="sig"><div class="sigline src"><span class="mk">**</span>Milkweed<span class="mk">**</span> keeps <span class="mk">*</span>Markdown<span class="mk">*</span> plain.</div></div><div class="ver">Version 1.0 (1)</div><div class="cp">Copyright © 2026 Daniel McCullum.<br>Licensed under GPL&#8209;3.0.</div>
+<div class="links"><span>Website</span><span>Source Code</span><span>Acknowledgements</span></div></div><div class="note"><b>On hover</b><div class="sigline live" style="zoom:1.2;white-space:nowrap"><b>Milkweed</b> keeps <i>Markdown</i> plain.</div><p style="margin-top:12px">A Markdown line in Source style. Hover turns it into Live type: the markers fade and the words go bold and italic. No caption: the pointer becomes a hand over the line and the markers shimmer once when the window opens. Reduce Motion: crossfade, no shimmer.</p></div></section>
+<section class="frame light" id="b-about-light" data-format="mac-1440x960" data-option-of="about-light" data-option="B · Seed drift"><div class="label">About B · Seed drift<small>Light. F7 order: icon, name, signature, version, copyright, links. 400 wide.</small></div><div class="about"><div class="lights"><i></i><i></i><i></i></div><img class="icon" src="assets/Milkweed-light-256.png"><div class="nm">Milkweed</div>
+<div class="sig"><div class="pod"><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:64px;left:136px;top:36px;transform:rotate(-8deg);opacity:1"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:40px;left:58px;top:12px;transform:rotate(-24deg);opacity:0.9"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:36px;left:244px;top:4px;transform:rotate(22deg);opacity:0.85"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:30px;left:92px;top:74px;transform:rotate(-12deg);opacity:0.8"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:30px;left:212px;top:74px;transform:rotate(12deg);opacity:0.8"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg></div></div><div class="ver">Version 1.0 (1)</div><div class="cp">Copyright © 2026 Daniel McCullum.<br>Licensed under GPL&#8209;3.0.</div>
+<div class="links"><span>Website</span><span>Source Code</span><span>Acknowledgements</span></div></div><div class="note"><b>Interaction</b>Five seeds bob slowly under the name, which invites a touch without a caption. Dragging through them sends them up on their silk; they drift down and settle back. Reduce Motion: no bob, they fade out and back in.</div></section>
+<section class="frame light" id="c-about-light" data-format="mac-1440x960" data-option-of="about-light" data-option="C · The seed is the signature"><div class="label">About C · The seed is the signature<small>Light. F7 order: icon, name, signature, version, copyright, links. 400 wide.</small></div><div class="about"><div class="lights"><i></i><i></i><i></i></div><div style="height:120px;position:relative"><svg viewBox="0 0 200 200" class="seedsvg" style="width:120px;position:absolute;left:50%;margin-left:-50px;top:0;transform:rotate(-3deg)"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg></div><div class="nm">Milkweed</div>
+<div class="ver">Version 1.0 (1)</div><div class="cp">Copyright © 2026 Daniel McCullum.<br>Licensed under GPL&#8209;3.0.</div>
+<div class="links"><span>Website</span><span>Source Code</span><span>Acknowledgements</span></div></div><div class="note"><b>Interaction</b>showsIcon: false: the icon's seed takes the icon's place and leans toward the pointer, like Squish's clamp. Click to let it float up and settle. Reduce Motion: no lean, click fades.</div></section>
+<section class="frame dark" id="about-dark" data-format="mac-1440x960"><div class="label">About A · Source to Live<small>Dark. F7 order: icon, name, signature, version, copyright, links. 400 wide.</small></div><div class="about"><div class="lights"><i></i><i></i><i></i></div><img class="icon" src="assets/Milkweed-dark-256.png"><div class="nm">Milkweed</div>
+<div class="sig"><div class="sigline src"><span class="mk">**</span>Milkweed<span class="mk">**</span> keeps <span class="mk">*</span>Markdown<span class="mk">*</span> plain.</div></div><div class="ver">Version 1.0 (1)</div><div class="cp">Copyright © 2026 Daniel McCullum.<br>Licensed under GPL&#8209;3.0.</div>
+<div class="links"><span>Website</span><span>Source Code</span><span>Acknowledgements</span></div></div><div class="note"><b>On hover</b><div class="sigline live" style="zoom:1.2;white-space:nowrap"><b>Milkweed</b> keeps <i>Markdown</i> plain.</div><p style="margin-top:12px">A Markdown line in Source style. Hover turns it into Live type: the markers fade and the words go bold and italic. No caption: the pointer becomes a hand over the line and the markers shimmer once when the window opens. Reduce Motion: crossfade, no shimmer.</p></div></section>
+<section class="frame dark" id="b-about-dark" data-format="mac-1440x960" data-option-of="about-dark" data-option="B · Seed drift"><div class="label">About B · Seed drift<small>Dark. F7 order: icon, name, signature, version, copyright, links. 400 wide.</small></div><div class="about"><div class="lights"><i></i><i></i><i></i></div><img class="icon" src="assets/Milkweed-dark-256.png"><div class="nm">Milkweed</div>
+<div class="sig"><div class="pod"><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:64px;left:136px;top:36px;transform:rotate(-8deg);opacity:1"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:40px;left:58px;top:12px;transform:rotate(-24deg);opacity:0.9"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:36px;left:244px;top:4px;transform:rotate(22deg);opacity:0.85"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:30px;left:92px;top:74px;transform:rotate(-12deg);opacity:0.8"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg><svg viewBox="0 0 200 200" class="seedsvg" style="position:absolute;width:30px;left:212px;top:74px;transform:rotate(12deg);opacity:0.8"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg></div></div><div class="ver">Version 1.0 (1)</div><div class="cp">Copyright © 2026 Daniel McCullum.<br>Licensed under GPL&#8209;3.0.</div>
+<div class="links"><span>Website</span><span>Source Code</span><span>Acknowledgements</span></div></div><div class="note"><b>Interaction</b>Five seeds bob slowly under the name, which invites a touch without a caption. Dragging through them sends them up on their silk; they drift down and settle back. Reduce Motion: no bob, they fade out and back in.</div></section>
+<section class="frame dark" id="c-about-dark" data-format="mac-1440x960" data-option-of="about-dark" data-option="C · The seed is the signature"><div class="label">About C · The seed is the signature<small>Dark. F7 order: icon, name, signature, version, copyright, links. 400 wide.</small></div><div class="about"><div class="lights"><i></i><i></i><i></i></div><div style="height:120px;position:relative"><svg viewBox="0 0 200 200" class="seedsvg" style="width:120px;position:absolute;left:50%;margin-left:-50px;top:0;transform:rotate(-3deg)"><g fill="none" stroke="var(--silk)" stroke-width="2.2" stroke-linecap="round">
+<path d="M78 128 C70 90 62 60 58 30"/><path d="M80 126 C78 88 80 58 86 26"/><path d="M82 125 C88 90 100 62 114 34"/><path d="M84 125 C98 96 118 74 140 54"/>
+<path d="M86 126 C106 106 130 94 158 84"/><path d="M87 128 C110 120 136 118 164 118"/><path d="M76 130 C62 98 46 74 30 56"/></g>
+<path d="M80 128 C92 134 96 150 88 168 C82 182 64 186 58 174 C52 162 62 140 80 128Z" fill="var(--seed)"/></svg></div><div class="nm">Milkweed</div>
+<div class="ver">Version 1.0 (1)</div><div class="cp">Copyright © 2026 Daniel McCullum.<br>Licensed under GPL&#8209;3.0.</div>
+<div class="links"><span>Website</span><span>Source Code</span><span>Acknowledgements</span></div></div><div class="note"><b>Interaction</b>showsIcon: false: the icon's seed takes the icon's place and leans toward the pointer, like Squish's clamp. Click to let it float up and settle. Reduce Motion: no lean, click fades.</div></section>
+</body></html>

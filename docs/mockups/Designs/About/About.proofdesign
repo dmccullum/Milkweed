@@ -1,0 +1,18 @@
+{
+  "proof": 2,
+  "type": "design",
+  "name": "About",
+  "kind": "mockup",
+  "format": "page",
+  "source": "about.html",
+  "generated": true,
+  "root": ".",
+  "id": "01M9BKDHK64EA7C5NQMY62Y7BB",
+  "created": "2026-12-08T14:52:17-0500",
+  "parent": "01M9BM3EV6QS9EK4ZBRNB74C5P",
+  "revision": "01M9BM3RF642WFJEY2XZ8EV3S5",
+  "createdBy": {
+    "name": "Claude (Milkweed UI thread)",
+    "kind": "agent"
+  }
+}

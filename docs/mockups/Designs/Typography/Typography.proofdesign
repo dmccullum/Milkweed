@@ -1,0 +1,18 @@
+{
+  "proof": 2,
+  "type": "design",
+  "name": "Typography",
+  "kind": "mockup",
+  "format": "page",
+  "source": "typography.html",
+  "generated": true,
+  "root": ".",
+  "id": "01M9B8PVAR9HG91TTMRB0EYX8Q",
+  "created": "2026-12-08T11:45:07-0500",
+  "parent": "01M9BM3EV4BB70K805PY2BTR34",
+  "revision": "01M9BM3RF5PEY00PGQRBX5KC38",
+  "createdBy": {
+    "name": "Claude (Milkweed UI thread)",
+    "kind": "agent"
+  }
+}

@@ -27,7 +27,7 @@ public enum Stylesheet {
       --secondary: rgba(0, 0, 0, 0.55);
       --tertiary: rgba(0, 0, 0, 0.32);
       --rule: rgba(0, 0, 0, 0.12);
-      --accent: #5b7a1e;
+      --accent: #4c7d0e;
       --code: #f3f3f5;
       --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
       -webkit-print-color-adjust: exact;
@@ -146,7 +146,7 @@ public enum Stylesheet {
         --secondary: rgba(255, 255, 255, 0.55);
         --tertiary: rgba(255, 255, 255, 0.32);
         --rule: rgba(255, 255, 255, 0.14);
-        --accent: #9cc24a;
+        --accent: #8fcc2c;
         --code: #2a2a2c;
       }
     }

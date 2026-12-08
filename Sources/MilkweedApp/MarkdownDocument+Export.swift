@@ -157,7 +157,7 @@ extension MarkdownDocument {
         h1 { font-size: 24px; } h2 { font-size: 17px; } h3 { font-size: 15px; } h4, h5, h6 { font-size: 13px; }
         code, pre { font-family: 'SF Mono', Menlo, monospace; font-size: 11px; }
         blockquote { font-style: italic; color: #6e6e73; }
-        a { color: #5b7a1e; }
+        a { color: #4c7d0e; }
         </style></head><body>\(withoutPictures)</body></html>
         """
         guard let attributed = try? NSAttributedString(data: Data(page.utf8), options: [

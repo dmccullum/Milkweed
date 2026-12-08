@@ -53,7 +53,6 @@ Design (sent to owner 2026-12-08; no corrections received):
 
 ## Status
 - 2026-12-08: Quick Look extension built (Contents/PlugIns/MilkweedQuickLook.appex, data-based HTML preview with the export stylesheet, sandboxed). About B (seed drift) built in `SeedDrift.swift`. Repo made public on GitHub.
-- 2026-12-08: Code still uses the earlier Moss #5B7A1E / #9CC24A (AccentColor asset, Stylesheet, export CSS), not the adopted #4C7D0E / #8FCC2C.
 - 2026-12-08: All UI picks made: Live A, Source B, Print C, New York (San Francisco in Settings), Moss #4C7D0E / #8FCC2C, About B with the GPL-3.0 line. Spec in `docs/DESIGN.md`; mockups in `docs/mockups/` (Proof campaign "Milkweed UI"), review PNGs in `docs/mockups/review/`.
 - Open: round 3 screens (Settings, new document, export sheet, changed on disk) sent 2026-12-08, no owner comments yet. Built as drawn unless he changes them.
 - Open: Format-menu shortcuts are drafts (⌘' Block Quote, Code key, list keys), settled in M3. ⌘I = Italic is a FAMILY.md exception to record.

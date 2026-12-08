@@ -83,8 +83,8 @@ struct EditorTheme {
     /// Moss when the asset catalog isn't there (`swift run`, tests).
     nonisolated static let accent: NSColor = NSColor(named: "AccentColor") ?? NSColor(name: "MilkweedMoss") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(srgbRed: 0x9C / 255, green: 0xC2 / 255, blue: 0x4A / 255, alpha: 1)
-            : NSColor(srgbRed: 0x5B / 255, green: 0x7A / 255, blue: 0x1E / 255, alpha: 1)
+            ? NSColor(srgbRed: 0x8F / 255, green: 0xCC / 255, blue: 0x2C / 255, alpha: 1)
+            : NSColor(srgbRed: 0x4C / 255, green: 0x7D / 255, blue: 0x0E / 255, alpha: 1)
     }
 
     /// Source B markers: the accent at 60 %.

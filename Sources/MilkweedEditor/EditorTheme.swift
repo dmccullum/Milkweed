@@ -92,11 +92,13 @@ struct EditorTheme {
             : NSColor(srgbRed: 0x4C / 255, green: 0x7D / 255, blue: 0x0E / 255, alpha: 1)
     }
 
-    /// Source B markers: the accent at 60 %.
+    /// Source B markers: the accent, dimmed to 78 % (at least 3:1 on the page in both appearances); full strength
+    /// with Increase Contrast.
     nonisolated static let marker = NSColor(name: "MilkweedMarker") { appearance in
         var resolved = accent
         appearance.performAsCurrentDrawingAppearance { resolved = accent.usingColorSpace(.sRGB) ?? accent }
-        return resolved.withAlphaComponent(0.6)
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        return highContrast ? resolved : resolved.withAlphaComponent(0.78)
     }
 
     /// The `--code` fill behind inline code and code blocks.

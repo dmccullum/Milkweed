@@ -33,6 +33,8 @@ public final class MarkdownTextView: NSTextView {
     }
     /// Set while the editor changes the text or selection itself: no snapping, no edit protection.
     var isPerformingEdit = false
+    /// A paste is in progress: its text isn't typing, so Live doesn't dim the syntax in it as just typed.
+    var isPasting = false
 
     override public func insertNewline(_ sender: Any?) {
         if let editor, editor.liveNewline() { return }

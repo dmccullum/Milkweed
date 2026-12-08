@@ -341,7 +341,7 @@ public enum HTMLRenderer {
     /// `id`s on every heading: GitHub's slugs (lowercase, punctuation dropped, spaces to hyphens), `-1`, `-2` … on repeats.
     static func addHeadingIDs(_ html: String, math: [MathSpan], marks: Marks) -> String {
         let ns = html as NSString
-        var used: [String: Int] = [:]
+        var ids = HeadingIDs()
         var out = ""
         var last = 0
         for match in headingPattern.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
@@ -351,11 +351,7 @@ public enum HTMLRenderer {
                 inner = inner.replacingOccurrences(of: marks.placeholder(index), with: span.tex)
             }
             let text = unescape(tagPattern.stringByReplacingMatches(in: inner, range: NSRange(location: 0, length: (inner as NSString).length), withTemplate: ""))
-            var slug = slugify(text)
-            if slug.isEmpty { slug = "section" }
-            let count = used[slug, default: 0]
-            used[slug] = count + 1
-            let id = count == 0 ? slug : "\(slug)-\(count)"
+            let id = ids.next(for: text)
             out += ns.substring(with: NSRange(location: last, length: match.range.location - last))
             out += "<h\(level) id=\"\(escape(id))\">"
             last = match.range.location + 4
@@ -364,7 +360,25 @@ public enum HTMLRenderer {
         return out
     }
 
-    static func slugify(_ text: String) -> String {
+    /// Assigns heading `id`s in document order: the slug, then `-1`, `-2` … past any `id` already given out, so
+    /// headings `a`, `a`, `a-1` get `a`, `a-1`, `a-1-1`.
+    public struct HeadingIDs {
+        private var used: Set<String> = []
+        private var counts: [String: Int] = [:]
+        public init() {}
+        public mutating func next(for title: String) -> String {
+            var slug = HTMLRenderer.slugify(title)
+            if slug.isEmpty { slug = "section" }
+            var count = counts[slug, default: 0]
+            var id = count == 0 ? slug : "\(slug)-\(count)"
+            while used.contains(id) { count += 1; id = "\(slug)-\(count)" }
+            counts[slug] = count + 1
+            used.insert(id)
+            return id
+        }
+    }
+
+    public static func slugify(_ text: String) -> String {
         var slug = ""
         for scalar in text.lowercased().unicodeScalars {
             if scalar == " " { slug += "-" }

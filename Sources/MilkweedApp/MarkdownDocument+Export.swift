@@ -97,26 +97,41 @@ extension MarkdownDocument {
         printPages(settings: [:], showPanel: true)
     }
 
-    /// Finder's File ▸ Print and AppleScript's `print` come here.
+    /// Finder's File ▸ Print and AppleScript's `print` come here. The caller hears back through
+    /// `document:didPrint:contextInfo:` on its delegate, as NSDocument promises.
     override func print(withSettings printSettings: [NSPrintInfo.AttributeKey: Any], showPrintPanel: Bool, delegate: Any?,
                         didPrint didPrintSelector: Selector?, contextInfo: UnsafeMutableRawPointer?) {
-        printPages(settings: printSettings, showPanel: showPrintPanel)
+        let delegate = delegate as AnyObject?
+        printPages(settings: printSettings, showPanel: showPrintPanel) { [weak self] success in
+            guard let self, let delegate, let didPrintSelector, delegate.responds(to: didPrintSelector) else { return }
+            typealias DidPrint = @convention(c) (AnyObject, Selector, NSDocument, Bool, UnsafeMutableRawPointer?) -> Void
+            let call = unsafeBitCast(delegate.method(for: didPrintSelector), to: DidPrint.self)
+            call(delegate, didPrintSelector, self, success, contextInfo)
+        }
     }
 
-    private func printPages(settings: [NSPrintInfo.AttributeKey: Any], showPanel: Bool) {
-        guard !isRendering else { return }
+    private func printPages(settings: [NSPrintInfo.AttributeKey: Any], showPanel: Bool, completion: ((Bool) -> Void)? = nil) {
+        guard !isRendering else { completion?(false); return }
         isRendering = true
         Task {
             defer { isRendering = false }
             do {
-                guard let window = windowControllers.first?.window else { return }
                 let info = printInfo.copy() as! NSPrintInfo
                 info.dictionary().addEntries(from: settings)
                 let operation = try await printOperation(for: try await exportPDF(), printInfo: info)
                 operation.showsPrintPanel = showPanel
-                operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+                if let window = windowControllers.first?.window {
+                    let finished = PrintFinished(completion)
+                    objc_setAssociatedObject(operation, Unmanaged.passUnretained(finished).toOpaque(), finished, .OBJC_ASSOCIATION_RETAIN)
+                    operation.runModal(for: window, delegate: finished,
+                                       didRun: #selector(PrintFinished.printOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
+                } else {
+                    // No window (printed from the Finder without opening it): print without a sheet.
+                    completion?(operation.run())
+                }
             } catch {
                 presentFailure("Couldn’t Print “\(exportName)”", error, advice: "Choose File ▸ Print… to try again.")
+                completion?(false)
             }
         }
     }
@@ -135,7 +150,7 @@ extension MarkdownDocument {
     /// Edit ▸ Copy as HTML: the selection (or the whole document) as HTML and RTF, and the Markdown as plain text.
     func copyAsHTML(to pasteboard: NSPasteboard = .general) {
         let selection = editor?.textView.selectedRange() ?? NSRange(location: 0, length: 0)
-        let text = selection.length > 0 ? (currentText as NSString).substring(with: selection) : currentText
+        let text = selection.length > 0 ? Self.selectedMarkdown(selection, in: currentText, tree: editor?.tree) : currentText
         let options = HTMLOptions(rawHTML: false, face: Self.face, darkOnScreen: false, fallbackTitle: exportName)
         let html = HTMLRenderer.render(text, options: options)
         let rtf = Self.rtf(fromHTML: HTMLRenderer.render(text, options: HTMLOptions(rawHTML: false, standalone: false)))
@@ -145,6 +160,19 @@ extension MarkdownDocument {
         if let rtf { pasteboard.setData(rtf, forType: .rtf) }
         pasteboard.setString(text, forType: .string)
     }
+
+    /// The Markdown for a selection, parsed on its own: widened to whole constructs the selection holds the text of
+    /// (selecting the word in `**bold**` copies it bold), with the document's link reference definitions added so
+    /// `[text][ref]` links keep their address.
+    static func selectedMarkdown(_ selection: NSRange, in text: String, tree: DocumentTree?) -> String {
+        let ns = text as NSString
+        var markdown = tree.map { MarkdownFormatting.markdown(for: TextSpan(selection), in: ns, tree: $0) } ?? ns.substring(with: selection)
+        let definitions = referenceDefinition.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+        if !definitions.isEmpty, markdown.contains("]") { markdown += "\n\n" + definitions.joined(separator: "\n") }
+        return markdown
+    }
+
+    private static let referenceDefinition = try! NSRegularExpression(pattern: "^ {0,3}\\[[^\\]^][^\\]]*\\]:[ \\t]*\\S.*$", options: .anchorsMatchLines)
 
     /// RTF through AppKit's HTML importer, with a plain stylesheet it understands (no CSS variables) and without
     /// pictures, which it would otherwise try to load.
@@ -176,6 +204,15 @@ extension MarkdownDocument {
         alert.messageText = title
         alert.informativeText = error.localizedDescription + " " + advice
         if let window = windowControllers.first?.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+    }
+}
+
+/// Hears the end of a print sheet and passes on whether it printed.
+final class PrintFinished: NSObject {
+    private let completion: ((Bool) -> Void)?
+    init(_ completion: ((Bool) -> Void)?) { self.completion = completion }
+    @objc func printOperationDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        completion?(success)
     }
 }
 

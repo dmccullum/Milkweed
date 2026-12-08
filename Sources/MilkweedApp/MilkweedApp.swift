@@ -45,7 +45,7 @@ final class MilkweedAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Back from another app (a `git pull`, a shell edit): reload unedited documents whose files changed.
     func applicationDidBecomeActive(_ notification: Notification) {
-        for case let document as MarkdownDocument in NSDocumentController.shared.documents { document.reloadIfUnedited() }
+        for case let document as MarkdownDocument in NSDocumentController.shared.documents { document.reloadIfChangedOnDisk() }
     }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
@@ -84,8 +84,13 @@ final class MilkweedAppState {
         if (front?.isDocumentEdited ?? false) != isEdited { isEdited.toggle() }
         if front?.mode != mode { mode = front?.mode }
         if (front?.isSidebarShown ?? false) != isSidebarShown { isSidebarShown.toggle() }
-        recentsToken += 1
+        // Open Recent changes when a document opens, closes or is saved somewhere new, not on every edit or
+        // sidebar drag, so the menu isn't rebuilt for those.
+        let urls = NSDocumentController.shared.recentDocumentURLs
+        if urls != recentURLs { recentURLs = urls; recentsToken += 1 }
     }
+
+    private var recentURLs: [URL] = []
 }
 
 @main
@@ -193,6 +198,11 @@ struct FileCommands: Commands {
         CommandGroup(after: .pasteboard) {
             Button("Copy as HTML") { app.document?.copyAsHTML() }
                 .disabled(app.document == nil)
+            // The keyboard's way to a code block's Copy button (and VoiceOver's: the button is drawn, not a view).
+            Button("Copy Code Block") {
+                NSApp.sendAction(#selector(MarkdownTextView.milkweedCopyCodeBlock(_:)), to: app.document?.editor?.textView, from: nil)
+            }
+            .disabled(app.document == nil)
         }
     }
 

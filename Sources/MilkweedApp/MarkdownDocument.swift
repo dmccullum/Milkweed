@@ -1,4 +1,5 @@
 import AppKit
+import DMKit
 import OSLog
 import MilkweedCore
 import MilkweedEditor
@@ -9,8 +10,7 @@ let milkweedTabbingIdentifier = "com.danielmccullum.Milkweed.document"
 let documentLog = Logger(subsystem: "com.danielmccullum.Milkweed", category: "document")
 
 /// One Markdown (or plain text) file in one window. Autosaves in place. When another app changes the file, an
-/// unedited document reloads silently in place (`revert(toContentsOf:ofType:)`); one with unsaved edits gets
-/// NSDocument's standard conflict handling.
+/// unedited document reloads in place and says so with Undo; one with unsaved edits asks which version to keep.
 @objc(MarkdownDocument)
 final class MarkdownDocument: NSDocument {
     private(set) var markdown = MarkdownText()
@@ -54,7 +54,7 @@ final class MarkdownDocument: NSDocument {
 
     /// Writes that don't use file coordination (git, shells, most editors) never reach the file presenter, so a
     /// vnode watcher looks for them too.
-    private lazy var watcher = FileWatcher { [weak self] in self?.reloadIfUnedited() }
+    private lazy var watcher = FileWatcher { [weak self] in self?.reloadIfChangedOnDisk() }
 
     /// Opened, saved as, renamed or moved: watch the new file. NSDocument may set this off the main thread.
     nonisolated override var fileURL: URL? {
@@ -63,6 +63,7 @@ final class MarkdownDocument: NSDocument {
             let old = oldValue
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
+                    // A change after close() finds the watcher stopped and opens nothing.
                     self.watcher.watch(self.fileURL)
                     // Renamed or moved: the remembered mode follows. Saved for the first time: remember the mode.
                     if let old, let new = self.fileURL { EditorDefaults.moveMode(from: old, to: new) }
@@ -79,38 +80,81 @@ final class MarkdownDocument: NSDocument {
     nonisolated override func presentedItemDidChange() {
         super.presentedItemDidChange()
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { self.reloadIfUnedited() }
+            MainActor.assumeIsolated { self.reloadIfChangedOnDisk() }
         }
     }
 
-    /// Reloads in place when the file on disk differs from what this document last read or wrote and there are no
-    /// unsaved edits. Called by the watcher, the file presenter and on app activation.
-    func reloadIfUnedited() {
-        guard let url = fileURL, let type = fileType, !isDocumentEdited, !hasUnautosavedChanges else { return }
+    /// The file on disk changed. With no unsaved edits it reloads in place and says so in a status capsule with
+    /// Undo (F12). With unsaved edits it asks: Keep My Version or Reload. Called by the watcher, the file presenter
+    /// and on app activation.
+    func reloadIfChangedOnDisk() {
+        guard let url = fileURL, let type = fileType, !isAskingAboutDisk else { return }
         let onDisk = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         guard let onDisk, onDisk != fileModificationDate else { return }
-        performActivity(withSynchronousWaiting: false) { done in
+        var coordinationError: NSError?
+        var data: Data?
+        NSFileCoordinator(filePresenter: self).coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
+            data = try? Data(contentsOf: readURL)
+        }
+        guard let data else {
+            documentLog.error("Couldn’t read “\(url.lastPathComponent, privacy: .public)” after it changed: \(coordinationError?.localizedDescription ?? "unreadable", privacy: .public)")
+            return
+        }
+        let current = editor.map { MarkdownText(text: $0.string, encoding: markdown.encoding).data() } ?? markdown.data()
+        // Same bytes (a touch, or our own write seen late): adopt the date, keep undo.
+        if data == current { fileModificationDate = onDisk; return }
+        if isDocumentEdited || hasUnautosavedChanges {
+            askAboutDiskChange(url: url, type: type, onDisk: onDisk)
+        } else {
+            let previous = editor?.string
+            reload(url: url, type: type)
+            if let previous { showReloaded(undoingTo: previous) }
+        }
+    }
+
+    /// An alert about a change on disk is up: further changes wait for its answer.
+    private var isAskingAboutDisk = false
+    /// Counts “Changed on Disk” alerts, for the self-test.
+    private(set) var diskConflictCount = 0
+
+    private func reload(url: URL, type: String) {
+        do { try revert(toContentsOf: url, ofType: type) } catch {
+            documentLog.error("Couldn’t reload “\(url.lastPathComponent, privacy: .public)”: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func askAboutDiskChange(url: URL, type: String, onDisk: Date) {
+        guard let window = windowControllers.first?.window else { return }
+        isAskingAboutDisk = true
+        diskConflictCount += 1
+        let alert = NSAlert()
+        alert.messageText = "“\(displayName ?? url.lastPathComponent)” Changed on Disk"
+        alert.informativeText = "Another app changed this file while you have unsaved edits. Keep your version, or reload the version on disk and lose your edits."
+        alert.addButton(withTitle: "Keep My Version")
+        alert.addButton(withTitle: "Reload")
+        alert.beginSheetModal(for: window) { [weak self] response in
             MainActor.assumeIsolated {
-                defer { done() }
-                var coordinationError: NSError?
-                var failure: Error?
-                NSFileCoordinator(filePresenter: self).coordinate(readingItemAt: url, options: [], error: &coordinationError) { readURL in
-                    do {
-                        // Same bytes (a touch, or our own write seen late): adopt the date, keep undo.
-                        if let editor = self.editor, try Data(contentsOf: readURL) == MarkdownText(text: editor.string, encoding: self.markdown.encoding).data() {
-                            self.fileModificationDate = onDisk
-                            return
-                        }
-                        try self.revert(toContentsOf: readURL, ofType: type)
-                    } catch {
-                        failure = error
-                    }
-                }
-                if let error = failure ?? coordinationError {
-                    documentLog.error("Couldn’t reload “\(url.lastPathComponent, privacy: .public)”: \(error.localizedDescription, privacy: .public)")
+                guard let self else { return }
+                self.isAskingAboutDisk = false
+                if response == .alertSecondButtonReturn {
+                    self.reload(url: url, type: type)
+                } else {
+                    // Kept: the next save writes this version over the other without asking again.
+                    self.fileModificationDate = onDisk
                 }
             }
         }
+    }
+
+    /// “Reloaded “<name>” from disk”, with Undo putting back the text from before the reload (as an edit).
+    private func showReloaded(undoingTo previous: String) {
+        guard let controller = windowControllers.first as? MarkdownWindowController else { return }
+        let newline = markdown.lineEnding.newline
+        controller.showStatus(StatusMessage("Reloaded “\(displayName ?? "document")” from disk", action: .init("Undo") { [weak self] in
+            guard let self, let editor = self.editor else { return }
+            _ = editor.replaceText(with: previous, newline: newline)
+            self.updateChangeCount(.changeDone)
+        }))
     }
 
     override func close() {

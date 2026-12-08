@@ -9,7 +9,7 @@ import PDFKit
 /// web and in-document (footnotes, `#anchors`), are added back.
 enum Folio {
     static let font = NSFont.systemFont(ofSize: 9)
-    static let colour = NSColor(white: 0, alpha: 0.45)
+    static let colour = NSColor(white: 0, alpha: 0.58)
 
     static func stamp(_ data: Data, bottomMargin: CGFloat, title: String) -> Data? {
         guard let source = PDFDocument(data: data), source.pageCount > 0 else { return nil }
@@ -34,9 +34,10 @@ enum Folio {
                     links[index, default: []].append((annotation.bounds, url, nil))
                 } else if let destination, let target = destination.page {
                     let targetIndex = source.index(for: target)
-                    let name = "p\(targetIndex)-\(Int(destination.point.x))-\(Int(destination.point.y))"
+                    let point = usablePoint(destination.point, in: target.bounds(for: .mediaBox))
+                    let name = "p\(targetIndex)-\(Int(point.x))-\(Int(point.y))"
                     if !(targets[targetIndex]?.contains { $0.name == name } ?? false) {
-                        targets[targetIndex, default: []].append(Target(name: name, point: destination.point))
+                        targets[targetIndex, default: []].append(Target(name: name, point: point))
                     }
                     links[index, default: []].append((annotation.bounds, nil, name))
                 }
@@ -61,6 +62,14 @@ enum Folio {
         }
         context.closePDF()
         return output as Data
+    }
+
+    /// A destination point that can be used as a coordinate. PDFKit reports an unspecified coordinate as
+    /// `kPDFDestinationUnspecifiedValue` (the largest finite CGFloat), which would trap in `Int(_:)`; it means
+    /// "keep the current value", so it becomes the page's left edge or top.
+    static func usablePoint(_ point: CGPoint, in box: CGRect) -> CGPoint {
+        func usable(_ value: CGFloat) -> Bool { value.isFinite && abs(value) < 1_000_000 }
+        return CGPoint(x: usable(point.x) ? point.x : box.minX, y: usable(point.y) ? point.y : box.maxY)
     }
 
     private static func drawNumber(_ number: Int, in context: CGContext, box: CGRect, bottomMargin: CGFloat) {

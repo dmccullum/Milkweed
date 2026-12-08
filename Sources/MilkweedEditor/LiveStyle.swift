@@ -117,8 +117,8 @@ final class LiveTheme {
         let key = FontKey(font: font, bold: bold, italic: italic)
         if let cached = traitFonts[key] { return cached }
         var traits = font.fontDescriptor.symbolicTraits
-        if bold { traits.insert(.bold) }
-        if italic { traits.insert(.italic) }
+        if bold { traits.insert(.bold) } else { traits.remove(.bold) }
+        if italic { traits.insert(.italic) } else { traits.remove(.italic) }
         let converted = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: font.pointSize) ?? font
         traitFonts[key] = converted
         return converted
@@ -243,6 +243,12 @@ enum LiveStyler {
                 colour = .secondaryLabelColor
             default: break
             }
+            // Print C: quotes in italic secondary text, done tasks in secondary text.
+            if line.quoteDepth > 0, case .body = line.kind {
+                font = theme.font(font, bold: false, italic: true)
+                colour = .secondaryLabelColor
+            }
+            if case .task(true) = line.marker { colour = .secondaryLabelColor }
             storage.addAttribute(.font, value: font, range: r)
             storage.addAttribute(.paragraphStyle, value: theme.paragraph(for: line, font: font), range: r)
             if let colour { storage.addAttribute(.foregroundColor, value: colour, range: r) }
@@ -262,7 +268,10 @@ enum LiveStyler {
                 let bold = run.style == .strong
                 storage.enumerateAttribute(.font, in: r) { value, sub, _ in
                     guard let font = value as? NSFont else { return }
-                    storage.addAttribute(.font, value: theme.font(font, bold: bold, italic: !bold), range: sub)
+                    // Emphasis in italic text (a quote) turns upright, as in Print C.
+                    let traits = font.fontDescriptor.symbolicTraits
+                    let italic = bold ? traits.contains(.italic) : !traits.contains(.italic)
+                    storage.addAttribute(.font, value: theme.font(font, bold: bold || traits.contains(.bold), italic: italic), range: sub)
                 }
             case .strikethrough:
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
@@ -467,13 +476,30 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
         image.draw(in: target, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
+    /// The text view's appearance: decorations draw with its colours (dark mode included), not the app's.
+    private var appearance: NSAppearance? {
+        guard let textView = textLayoutManager?.textContainer?.textView else { return nil }
+        nonisolated(unsafe) var appearance: NSAppearance?
+        MainActor.assumeIsolated { appearance = textView.effectiveAppearance }
+        return appearance
+    }
+
     override func draw(at point: CGPoint, in context: CGContext) {
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance { drawDecorated(at: point, in: context) }
+        } else {
+            drawDecorated(at: point, in: context)
+        }
+    }
+
+    private func drawDecorated(at point: CGPoint, in context: CGContext) {
         let d = decoration
         let height = layoutFragmentFrame.height
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         if d.code {
-            let rect = CGRect(x: point.x + columnX + d.codeStart, y: point.y, width: width - d.codeStart, height: height)
+            let rect = CGRect(x: point.x + columnX + d.codeStart, y: point.y, width: max(0, width - d.codeStart), height: height)
+            guard rect.width > 0 else { NSGraphicsContext.restoreGraphicsState(); super.draw(at: point, in: context); return }
             let radius: CGFloat = 10
             let path = NSBezierPath()
             let r = rect
@@ -499,11 +525,11 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
         }
         if d.rule {
             NSColor.separatorColor.setFill()
-            CGRect(x: point.x + columnX + d.textStart, y: (point.y + height / 2).rounded(), width: width - d.textStart, height: 1).fill()
+            CGRect(x: point.x + columnX + d.textStart, y: (point.y + height / 2).rounded(), width: max(0, width - d.textStart), height: 1).fill()
         }
         if d.tableRow {
             (d.tableHeader ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setFill()
-            CGRect(x: point.x + columnX + d.textStart, y: point.y + height - 1, width: min(d.tableWidth, width - d.textStart), height: 1).fill()
+            CGRect(x: point.x + columnX + d.textStart, y: point.y + height - 1, width: max(0, min(d.tableWidth, width - d.textStart)), height: 1).fill()
         }
         drawInlineCodeFills(at: point)
         NSGraphicsContext.restoreGraphicsState()
@@ -540,16 +566,19 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
                     tick.stroke()
                 } else {
                     shape.lineWidth = 1.2
-                    NSColor.tertiaryLabelColor.setStroke()
+                    NSColor.secondaryLabelColor.setStroke()
                     shape.stroke()
                 }
             }
         case .bullet, .number:
             let label: String
             if case .number(let n) = marker { label = "\(n)." } else { label = "•" }
-            let font = (line.attributedString.attribute(.font, at: 0, effectiveRange: nil) as? NSFont).flatMap {
-                $0.pointSize < 1 ? nil : $0
-            } ?? NSFont.systemFont(ofSize: d.markerSize)
+            // The line's text face (New York or SF Pro), skipping the hidden prefix's 0.01 pt characters.
+            var font = NSFont.systemFont(ofSize: d.markerSize)
+            let string = line.attributedString
+            string.enumerateAttribute(.font, in: NSRange(location: 0, length: string.length)) { value, _, stop in
+                if let candidate = value as? NSFont, candidate.pointSize >= 1 { font = candidate; stop.pointee = true }
+            }
             let bodyFont = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits([]), size: max(font.pointSize, d.markerSize)) ?? font
             let text = NSAttributedString(string: label, attributes: [.font: bodyFont, .foregroundColor: NSColor.secondaryLabelColor])
             let size = text.size()

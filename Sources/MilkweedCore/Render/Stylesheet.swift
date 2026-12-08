@@ -25,7 +25,7 @@ public enum Stylesheet {
       --page: #ffffff;
       --text: #1d1d1f;
       --secondary: rgba(0, 0, 0, 0.55);
-      --tertiary: rgba(0, 0, 0, 0.32);
+      --tertiary: rgba(0, 0, 0, 0.45);
       --rule: rgba(0, 0, 0, 0.12);
       --accent: #4c7d0e;
       --code: #f3f3f5;
@@ -149,7 +149,7 @@ public enum Stylesheet {
         --page: #1e1e1e;
         --text: rgba(255, 255, 255, 0.88);
         --secondary: rgba(255, 255, 255, 0.55);
-        --tertiary: rgba(255, 255, 255, 0.32);
+        --tertiary: rgba(255, 255, 255, 0.42);
         --rule: rgba(255, 255, 255, 0.14);
         --accent: #8fcc2c;
         --code: #2a2a2c;

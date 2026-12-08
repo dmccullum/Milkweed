@@ -7,13 +7,22 @@ final class FileWatcher {
     private var url: URL?
     private var source: DispatchSourceFileSystemObject?
     private var pending: DispatchWorkItem?
+    /// A delete, rename or revoke arrived in the current burst: the watch moves to the new file at the path.
+    private var needsRewatch = false
+    private var isStopped = false
 
     init(onChange: @escaping () -> Void) {
         self.onChange = onChange
     }
 
+    isolated deinit {
+        pending?.cancel()
+        source?.cancel()
+    }
+
     func watch(_ url: URL?) {
-        stop()
+        guard !isStopped else { return }
+        cancelSource()
         self.url = url
         guard let url else { return }
         let descriptor = open(url.path, O_EVTONLY)
@@ -28,20 +37,27 @@ final class FileWatcher {
         self.source = source
     }
 
+    /// Stops for good (the document closed): later `watch(_:)` calls, such as a late `fileURL` change, do nothing.
     func stop() {
+        isStopped = true
         pending?.cancel()
+        cancelSource()
+    }
+
+    private func cancelSource() {
         source?.cancel()
         source = nil
     }
 
     private func fired() {
         let events = source?.data ?? []
-        let replaced = !events.isDisjoint(with: [.delete, .rename, .revoke])
+        // Sticky for the burst: a write right after the rename mustn't cancel following the new file.
+        if !events.isDisjoint(with: [.delete, .rename, .revoke]) { needsRewatch = true }
         pending?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                if replaced { self.watch(self.url) }
+                guard let self, !self.isStopped else { return }
+                if self.needsRewatch { self.needsRewatch = false; self.watch(self.url) }
                 self.onChange()
             }
         }

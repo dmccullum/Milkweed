@@ -445,7 +445,7 @@ struct Builder {
     }
 
     mutating func buildTable(_ n: CNode, firstLine sl: Int, start: Int, lastLine el: Int) -> MarkdownNode {
-        let headerLine = isDelimiterRow(sl + 1) ? sl : (tableHeaderLine(from: sl, maxLine: el) ?? sl)
+        let headerLine = sl + 1 <= el && isDelimiterRow(sl + 1) ? sl : (tableHeaderLine(from: sl, maxLine: el) ?? sl)
         let tableStart = skipSpaces(cursor[headerLine], to: lineEnd(headerLine))
         var rows: [MarkdownNode] = []
         var lastLine = min(headerLine + 1, el)
@@ -666,12 +666,12 @@ struct Builder {
                 alignmentFailures += 1
                 return nil
             }
-            pos += count
+            pos = min(pos + count, b.count)
             let open = pos
             let children = alignChildren(n, c, &pos)
             let close = pos
             for k in 0..<count where at(pos + k) != delimiter { _ = k; alignmentFailures += 1; break }
-            pos += count
+            pos = min(pos + count, b.count)
             let markerKind: MarkerKind = kind == .emphasis ? .emphasis : kind == .strong ? .strong : .strikethrough
             let nodeKind: NodeKind = kind == .emphasis ? .emphasis : kind == .strong ? .strong : .strikethrough
             return MarkdownNode(kind: nodeKind, range: range(s, pos), content: range(open, close),

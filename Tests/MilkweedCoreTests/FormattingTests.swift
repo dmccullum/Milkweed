@@ -52,6 +52,23 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
         #expect(block(.body, "> - [ ] on|e") == "on|e")
     }
 
+    @Test func closingHashesGo() {
+        #expect(block(.body, "# Tit|le #\n") == "Tit|le\n")
+        #expect(block(.bulletedList, "## Tit|le ##  \n") == "- Tit|le\n")
+        #expect(block(.body, "# C#|\n") == "C#|\n")
+        #expect(block(.body, "# Tit|le#\n") == "Tit|le#\n")
+    }
+
+    @Test func codeInQuotesKeepsTheQuote() {
+        #expect(block(.title, "> ```\n> h|i\n> ```\n") == "> # h|i\n")
+        #expect(block(.body, "> ```\n> h|i\n> ```\n") == "h|i\n")
+    }
+
+    @Test func indentedCode() {
+        #expect(block(.monospaced, "    co|de\n") == "co|de\n")
+        #expect(block(.body, "    - it|em\n") == "- it|em\n")
+    }
+
     @Test func quotes() {
         #expect(block(.blockQuote, "«one\n\ntwo»") == "> «one\n>\n> two»")
         #expect(block(.blockQuote, "> on|e") == "on|e")

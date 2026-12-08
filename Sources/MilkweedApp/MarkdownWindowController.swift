@@ -1,4 +1,5 @@
 import AppKit
+import DMKit
 import MilkweedEditor
 import SwiftUI
 
@@ -31,7 +32,26 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
         sidebarItem.isCollapsed = true
 
         let content = NSViewController()
-        content.view = editor.scrollView
+        let status = StatusModel()
+        let statusHost = NSHostingView(rootView: StatusOverlay(model: status))
+        self.status = status
+        self.statusHost = statusHost
+        let container = NSView()
+        editor.scrollView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(editor.scrollView)
+        statusHost.translatesAutoresizingMaskIntoConstraints = false
+        statusHost.sizingOptions = [.intrinsicContentSize]
+        statusHost.isHidden = true
+        container.addSubview(statusHost)
+        NSLayoutConstraint.activate([
+            editor.scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            editor.scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            editor.scrollView.topAnchor.constraint(equalTo: container.topAnchor),
+            editor.scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            statusHost.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            statusHost.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        content.view = container
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 320
         split.addSplitViewItem(sidebarItem)
@@ -69,6 +89,29 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    // MARK: Status
+
+    private let status: StatusModel
+    private let statusHost: NSHostingView<StatusOverlay>
+    private var statusDismissal: Task<Void, Never>?
+
+    /// A status capsule over the bottom of the editor (F12), read out by VoiceOver. One with an action stays
+    /// a little longer so there's time to use it.
+    func showStatus(_ message: StatusMessage) {
+        status.message = message
+        statusHost.isHidden = false
+        AccessibilityNotification.Announcement(message.text).post()
+        statusDismissal?.cancel()
+        let duration = message.displayDuration + (message.action == nil ? 0 : 4)
+        statusDismissal = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled, let self, self.status.message?.id == message.id else { return }
+            self.status.message = nil
+            try? await Task.sleep(for: .seconds(0.4))
+            if self.status.message == nil { self.statusHost.isHidden = true }
+        }
+    }
 
     // MARK: Sidebar
 
@@ -172,5 +215,31 @@ final class DocumentSplitViewController: NSSplitViewController {
     override func splitViewDidResizeSubviews(_ notification: Notification) {
         super.splitViewDidResizeSubviews(notification)
         onSidebarChange?()
+    }
+}
+
+@Observable
+final class StatusModel {
+    var message: StatusMessage?
+}
+
+/// The window's status capsule (DMKit's), bottom centre over the editor.
+struct StatusOverlay: View {
+    let model: StatusModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            if let message = model.message {
+                StatusCapsuleView(status: message) {
+                    message.action?.perform()
+                    model.message = nil
+                }
+                .id(message.id)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .padding(DMLayout.overlayMargin)
+        .animation(reduceMotion ? nil : .smooth, value: model.message?.id)
     }
 }

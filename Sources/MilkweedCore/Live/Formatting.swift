@@ -124,6 +124,8 @@ public enum MarkdownFormatting {
         var innerStart: Int
         /// Where the line's text starts, after every prefix.
         var contentStart: Int
+        /// Where the line's text ends: before an ATX heading's closing `#`s, otherwise `contentsEnd`.
+        var textEnd: Int
         var heading: Int?
         var bullet: Bool
         var number: Int?
@@ -155,12 +157,22 @@ public enum MarkdownFormatting {
         let inner = skipSpaces(quoteEnd)
         var parts = LineParts(start: start, contentsEnd: contentsEnd, end: end, indentEnd: indentEnd, quoteEnd: quoteEnd,
                               lastQuoteStart: lastQuote, quoteLevels: quotes, innerStart: inner, contentStart: inner,
-                              heading: nil, bullet: false, number: nil, task: nil)
+                              textEnd: contentsEnd, heading: nil, bullet: false, number: nil, task: nil)
         var h = inner
         while c(h) == 35, h - inner < 7 { h += 1 }
         if h > inner, h - inner <= 6, h == contentsEnd || isSpace(h) {
             parts.heading = h - inner
             parts.contentStart = skipSpaces(h)
+            // An optional closing sequence: spaces, `#`s, spaces, at the end, after a space (or alone).
+            var e = contentsEnd
+            while e > parts.contentStart, isSpace(e - 1) { e -= 1 }
+            var hashes = e
+            while hashes > parts.contentStart, c(hashes - 1) == 35 { hashes -= 1 }
+            if hashes < e, hashes == parts.contentStart || isSpace(hashes - 1) {
+                e = hashes
+                while e > parts.contentStart, isSpace(e - 1) { e -= 1 }
+            }
+            parts.textEnd = e
             return parts
         }
         if c(inner) == 45 || c(inner) == 42 || c(inner) == 43, isSpace(inner + 1) {
@@ -208,6 +220,21 @@ public enum MarkdownFormatting {
 
         // Whole code blocks and setext headings join the span; their fence and underline lines are dropped.
         var codeLines = Set<Int>(), dropped = Set<Int>(), setextLevels: [Int: Int] = [:]
+        // Where each code line's literal text starts: after the block quote markers that contain the block (and,
+        // for indented code, the four columns of indent that make it code).
+        var codeStarts: [Int: Int] = [:]
+        func codeStart(_ l: LineParts, quotes: Int, indent: Int) -> Int {
+            func c(_ i: Int) -> unichar { i < l.contentsEnd ? text.character(at: i) : 0 }
+            var p = l.start
+            if quotes > 0 {
+                var n = 0
+                while n < 3, c(p) == 32 { p += 1; n += 1 }
+                for _ in 0..<quotes where c(p) == 62 { p += 1; if c(p) == 32 || c(p) == 9 { p += 1 } }
+            }
+            var column = 0
+            while column < indent, c(p) == 32 || c(p) == 9 { column += c(p) == 9 ? 4 - column % 4 : 1; p += 1 }
+            return p
+        }
         if let tree {
             var changed = true
             while changed {
@@ -226,6 +253,22 @@ public enum MarkdownFormatting {
                         while p < closeLine.start || (fences.count < 2 && p <= node.range.end && p < length) {
                             let l = parts(ofLineAt: p, in: text)
                             codeLines.insert(l.start)
+                            codeStarts[l.start] = codeStart(l, quotes: open.quoteLevels, indent: 0)
+                            if l.end <= p { break }
+                            p = l.end
+                        }
+                    case .codeBlock(_, false):
+                        let first = parts(ofLineAt: node.range.location, in: text)
+                        if first.start < firstStart { firstStart = first.start; changed = true }
+                        let lastLine = parts(ofLineAt: max(node.range.location, node.range.end - 1), in: text)
+                        if lastLine.contentsEnd > lastEnd { lastEnd = lastLine.contentsEnd; changed = true }
+                        var p = first.start
+                        while p <= lastLine.start, p < length {
+                            let l = parts(ofLineAt: p, in: text)
+                            if !codeLines.contains(l.start) {
+                                codeLines.insert(l.start)
+                                codeStarts[l.start] = codeStart(l, quotes: first.quoteLevels, indent: 4)
+                            }
                             if l.end <= p { break }
                             p = l.end
                         }
@@ -294,10 +337,11 @@ public enum MarkdownFormatting {
         }
         for l in kept {
             let isCode = codeLines.contains(l.start)
-            // Code lines are plain text: no prefixes inside them.
-            let lead = isCode ? "" : sub(l.start, l.innerStart)
-            let contentStart = isCode ? l.start : l.contentStart
-            let content = sub(contentStart, l.contentsEnd)
+            // Code lines are plain text: no prefixes inside them, only the block quote markers around the block.
+            let contentStart = isCode ? codeStarts[l.start] ?? l.start : l.contentStart
+            let codeLead = sub(l.start, contentStart)
+            let lead = isCode ? (codeLead.contains(">") ? codeLead : "") : sub(l.start, l.innerStart)
+            let content = sub(contentStart, isCode ? l.contentsEnd : l.textEnd)
             var prefix = lead
             var blankLine = !isCode && l.isBlank && !considered.isEmpty
             switch style {
@@ -344,7 +388,7 @@ public enum MarkdownFormatting {
                 continue
             case .monospaced:
                 if wrapping { prefix = codeLines.contains(kept.first!.start) ? "" : sub(l.start, l.quoteEnd) }
-                else { prefix = "" }
+                else { prefix = isCode ? lead : "" }
             }
             if blankLine && style != .body {
                 let raw = sub(l.start, l.contentsEnd)

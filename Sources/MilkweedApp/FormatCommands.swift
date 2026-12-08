@@ -85,6 +85,12 @@ struct FormatCommands: Commands {
             group([.monospaced])
             Divider()
             group([.bulletedList, .numberedList, .checklist, .blockQuote])
+            // Notes' shortcut. The keyboard's (and VoiceOver's) way to a checkbox, which is drawn, not a view.
+            Button("Mark as Checked") {
+                NSApp.sendAction(#selector(MarkdownTextView.milkweedToggleCheckbox(_:)), to: app.document?.editor?.textView, from: nil)
+            }
+            .keyboardShortcut("u", modifiers: [.shift, .command])
+            .disabled(app.document == nil)
             Divider()
             group([.bold, .italic, .strikethrough, .code])
             Divider()

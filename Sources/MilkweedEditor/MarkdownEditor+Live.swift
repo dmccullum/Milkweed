@@ -175,12 +175,12 @@ extension MarkdownEditor {
 
     /// Called by the text view before an edit it makes for the user. Returns the edit Live makes instead, when the
     /// user's edit would cut a construct (`MarkdownFormatting.protectedEdit`); nil to let it through.
-    func protect(_ range: NSRange, replacement: String) -> (range: NSRange, replacement: String, caret: Int)? {
+    func protect(_ range: NSRange, replacement: String, typing: Bool = true) -> (range: NSRange, replacement: String, caret: Int)? {
         guard isLive, let tree else { return nil }
         let start = outsideHidden(range.location, left: true), end = outsideHidden(NSMaxRange(range), left: false)
         let widened = TextSpan(start..<max(start, end))
         let edit = MarkdownFormatting.protectedEdit(range: widened, replacement: replacement, in: text, tree: tree)
-        if replacement.rangeOfCharacter(from: .newlines) == nil, !replacement.isEmpty {
+        if typing, replacement.rangeOfCharacter(from: .newlines) == nil, !replacement.isEmpty {
             typed = (edit.range.location, replacement)
         }
         guard edit.range.nsRange != range || edit.replacement != replacement else { return nil }
@@ -367,8 +367,13 @@ extension MarkdownEditor {
         perform(change, actionName: style.name)
         // An empty pair (`****`) waits, dimmed, for the text typed into it.
         if change.replacement == style.delimiter + style.delimiter {
-            pending += (0..<change.replacement.utf16.count).map { change.range.location + $0 }
-            apply(lineRange(NSRange(location: change.range.location, length: 0)))
+            // On a line of its own the pair parses as something else (`****` a rule, `~~~~` a code fence), which
+            // Live would hide and step the caret past. Revealed, it stays as typed, with the caret inside.
+            let pair = TextSpan(location: change.range.location, length: change.replacement.utf16.count)
+            revealed.insert(pair)
+            pending += (0..<pair.length).map { pair.location + $0 }
+            apply(lineRange(NSRange(location: pair.location, length: 0)))
+            withoutSnapping { textView.setSelectedRange(change.selection.nsRange) }
         }
     }
 
@@ -423,18 +428,43 @@ extension MarkdownEditor {
 
     // MARK: Pointer
 
-    /// The link destination under `point` (view coordinates), for ⌘-click.
-    func link(at point: NSPoint) -> URL? {
+    /// The link destination under `point` (view coordinates), for ⌘-click, as written.
+    func linkDestination(at point: NSPoint) -> String? {
         let index = textView.characterIndexForInsertion(at: point)
         for i in [index, index - 1] where i >= 0 && i < storage.length {
-            if let url = storage.attribute(.milkweedLink, at: i, effectiveRange: nil) as? String {
-                // Relative paths and #anchors resolve against the document's folder.
-                let base = textView.window.flatMap { NSDocumentController.shared.document(for: $0)?.fileURL }
-                return URL(string: url, relativeTo: base)?.absoluteURL
-                    ?? URL(string: url.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? "", relativeTo: base)?.absoluteURL
-            }
+            if let url = storage.attribute(.milkweedLink, at: i, effectiveRange: nil) as? String { return url }
         }
         return nil
+    }
+
+    /// Follows a link the user ⌘-clicked. `#anchor` scrolls to the heading with that `id`; web and mail links open
+    /// in their apps; a Markdown file opens in Milkweed; any other local file is shown in the Finder, never
+    /// opened, so a link can't launch an app or script. Other schemes are refused with a beep.
+    func follow(_ destination: String) {
+        if destination.hasPrefix("#") {
+            let fragment = String(destination.dropFirst()).removingPercentEncoding ?? String(destination.dropFirst())
+            guard let tree else { return }
+            var ids = HTMLRenderer.HeadingIDs()
+            for item in tree.outline where ids.next(for: item.title) == fragment.lowercased() {
+                reveal(item.range.location)
+                return
+            }
+            NSSound.beep()
+            return
+        }
+        let base = textView.window.flatMap { NSDocumentController.shared.document(for: $0)?.fileURL }
+        guard let url = URL(string: destination, relativeTo: base)?.absoluteURL
+                ?? URL(string: destination.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? "", relativeTo: base)?.absoluteURL
+        else { NSSound.beep(); return }
+        switch LinkPolicy.action(for: url) {
+        case .open: NSWorkspace.shared.open(url)
+        case .openDocument:
+            NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
+                if error != nil { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+        case .showInFinder: NSWorkspace.shared.activateFileViewerSelecting([url])
+        case .refuse: NSSound.beep()
+        }
     }
 
     /// Toggles a checkbox if `point` (view coordinates) is on one.
@@ -453,7 +483,7 @@ extension MarkdownEditor {
 
     /// Copies a code block's text if `point` (view coordinates) is on its Copy button.
     func copyCodeBlock(at point: NSPoint) -> Bool {
-        guard isLive, let tree, let textLayout = textView.textLayoutManager else { return false }
+        guard isLive, let textLayout = textView.textLayoutManager else { return false }
         let origin = textView.textContainerOrigin
         let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
         guard let fragment = textLayout.textLayoutFragment(for: local) as? LiveLayoutFragment,
@@ -462,7 +492,13 @@ extension MarkdownEditor {
         button.origin.y += fragment.layoutFragmentFrame.minY
         guard button.insetBy(dx: -4, dy: -4).contains(local) else { return false }
         let location = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
-        guard let block = Self.codeBlock(containing: location, in: tree.nodes(touching: TextSpan(location: location, length: 0))) else { return false }
+        return copyCodeBlock(containing: location)
+    }
+
+    /// Copies the text of the code block holding `location` (Edit ▸ Copy Code Block, and its Copy button).
+    @discardableResult
+    public func copyCodeBlock(containing location: Int) -> Bool {
+        guard let tree, let block = Self.codeBlock(containing: location, in: tree.nodes(touching: TextSpan(location: location, length: 0))) else { return false }
         var code = text.substring(with: block.content.nsRange)
         // Drop the indent a list item puts before each line (the opening fence's column).
         if let fence = block.markers.first(where: { $0.kind == .codeFence }) {
@@ -479,8 +515,20 @@ extension MarkdownEditor {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(code.hasSuffix("\n") ? String(code.dropLast()) : code, forType: .string)
-        textView.flashCopied(line: location, range: fragment.rangeInElement)
+        // The tick shows on the block's first text line, where the Copy button is.
+        let first = lineRange(NSRange(location: block.content.location, length: 0))
+        if let start = contentStorage.location(contentStorage.documentRange.location, offsetBy: first.location),
+           let end = contentStorage.location(start, offsetBy: first.length), let range = NSTextRange(location: start, end: end) {
+            textView.flashCopied(line: first.location, range: range)
+        }
         return true
+    }
+
+    /// The selection is in a code block (enables Copy Code Block).
+    public var selectionIsInCodeBlock: Bool {
+        guard let tree else { return false }
+        let location = textView.selectedRange().location
+        return Self.codeBlock(containing: location, in: tree.nodes(touching: TextSpan(location: location, length: 0))) != nil
     }
 
     private static func codeBlock(containing location: Int, in nodes: [MarkdownNode]) -> MarkdownNode? {
@@ -547,8 +595,11 @@ extension MarkdownTextView {
     }
 
     override public func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
-        guard !isPerformingEdit, let editor, affectedRanges.count == 1, let strings = replacementStrings, strings.count == 1,
-              !hasMarkedText(), let edit = editor.protect(affectedRanges[0].rangeValue, replacement: strings[0]) else {
+        // Undo and redo put back exactly what was there; rewriting them would break the undo stack.
+        let replaying = undoManager?.isUndoing == true || undoManager?.isRedoing == true
+        guard !isPerformingEdit, !replaying, let editor, affectedRanges.count == 1, let strings = replacementStrings, strings.count == 1,
+              !hasMarkedText(),
+              let edit = editor.protect(affectedRanges[0].rangeValue, replacement: strings[0], typing: !isPasting) else {
             return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
         }
         // Live makes a different edit (one that keeps the construct whole) and tells the caller not to make its own.
@@ -560,6 +611,18 @@ extension MarkdownTextView {
             setSelectedRange(NSRange(location: edit.caret, length: 0))
         }
         return false
+    }
+
+    override public func paste(_ sender: Any?) {
+        isPasting = true
+        defer { isPasting = false }
+        super.paste(sender)
+    }
+
+    override public func pasteAsPlainText(_ sender: Any?) {
+        isPasting = true
+        defer { isPasting = false }
+        super.pasteAsPlainText(sender)
     }
 
     override public var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
@@ -580,8 +643,8 @@ extension MarkdownTextView {
     override public func mouseDown(with event: NSEvent) {
         if let editor, editor.isLive {
             let point = convert(event.locationInWindow, from: nil)
-            if event.modifierFlags.contains(.command), let url = editor.link(at: point) {
-                NSWorkspace.shared.open(url)
+            if event.modifierFlags.contains(.command), let destination = editor.linkDestination(at: point) {
+                editor.follow(destination)
                 return
             }
             if editor.toggleCheckbox(at: point) { return }
@@ -661,4 +724,12 @@ extension MarkdownTextView {
     @objc func milkweedCopy(_ sender: Any?) { copy(sender) }
     @objc func milkweedPaste(_ sender: Any?) { paste(sender) }
     @objc public func milkweedLink(_ sender: Any?) { editor?.showLinkSheet() }
+    /// Format ▸ Mark as Checked: the keyboard's way to the checkbox on the caret's line.
+    @objc public func milkweedToggleCheckbox(_ sender: Any?) {
+        guard let editor, editor.toggleTask(at: selectedRange().location) else { NSSound.beep(); return }
+    }
+    /// Edit ▸ Copy Code Block: the keyboard's way to a code block's Copy button.
+    @objc public func milkweedCopyCodeBlock(_ sender: Any?) {
+        guard let editor, editor.copyCodeBlock(containing: selectedRange().location) else { NSSound.beep(); return }
+    }
 }

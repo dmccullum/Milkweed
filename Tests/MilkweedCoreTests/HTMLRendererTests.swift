@@ -78,6 +78,23 @@ import Testing
         #expect(body.contains("<h4 id=\"section\">"))
     }
 
+    @Test func headingIDsNeverCollide() {
+        let body = HTMLRenderer.render("# a\n\n# a\n\n# a-1\n", options: Self.options)
+        #expect(body.contains("<h1 id=\"a\">"))
+        #expect(body.contains("<h1 id=\"a-1\">"))
+        #expect(body.contains("<h1 id=\"a-1-1\">"))
+    }
+
+    @Test func linkPolicy() {
+        #expect(LinkPolicy.action(for: URL(string: "https://example.com")!) == .open)
+        #expect(LinkPolicy.action(for: URL(string: "mailto:a@example.com")!) == .open)
+        #expect(LinkPolicy.action(for: URL(fileURLWithPath: "/tmp/notes.md")) == .openDocument)
+        #expect(LinkPolicy.action(for: URL(fileURLWithPath: "/Applications/Calculator.app")) == .showInFinder)
+        #expect(LinkPolicy.action(for: URL(fileURLWithPath: "/tmp/run.command")) == .showInFinder)
+        #expect(LinkPolicy.action(for: URL(string: "javascript:alert(1)")!) == .refuse)
+        #expect(LinkPolicy.action(for: URL(string: "x-apple.systempreferences:")!) == .refuse)
+    }
+
     @Test func math() {
         let body = HTMLRenderer.render("Euler: $e^{i\\pi} + 1 = 0$ and $a*b*c$.\n\n$$\nx < y_1\n$$\n\n| a | b |\n|---|---|\n| $x_1$ | 2 |\n", options: Self.options)
         #expect(body.contains("<span class=\"math inline\">\\(e^{i\\pi} + 1 = 0\\)</span>"))

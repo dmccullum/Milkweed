@@ -128,15 +128,17 @@ enum SelfTest {
         await waitUntil(.seconds(10)) { document.reloadCount > reloadsBefore }
         check("\(name): watcher follows the replaced file", editor.string.hasSuffix("After the replace" + model.lineEnding.newline))
 
-        // With unsaved edits, a change on disk is left to NSDocument (it asks before the next save); no reload.
+        // With unsaved edits, a change on disk asks Keep My Version or Reload; nothing is replaced meanwhile.
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         textView.insertText("y", replacementRange: textView.selectedRange())
         endEvent()
         await waitUntil(.seconds(2)) { document.isDocumentEdited }
         check("\(name): typing after a reload marks the document edited", document.isDocumentEdited)
         reloadsBefore = document.reloadCount
+        let conflicts = document.diskConflictCount
         try appendLine("Conflicting change" + model.lineEnding.newline, to: url)
-        try await Task.sleep(for: .seconds(1))
+        await waitUntil(.seconds(5)) { document.diskConflictCount > conflicts }
+        check("\(name): a change on disk with unsaved edits asks", document.diskConflictCount == conflicts + 1)
         check("\(name): unsaved edits are not replaced by a change on disk",
               document.reloadCount == reloadsBefore && editor.string.hasPrefix("y") && !editor.string.contains("Conflicting change"),
               "reloads +\(document.reloadCount - reloadsBefore), edited \(document.isDocumentEdited), starts with y \(editor.string.hasPrefix("y"))")
@@ -279,6 +281,15 @@ enum SelfTest {
             }
         }
 
+        // Bold in an empty document: `****` alone would be a rule; the caret stays inside it for typing.
+        if let (document, editor) = try await openLive("", named: "live-empty-bold.md", in: folder) {
+            editor.toggleInlineStyle(.bold)
+            editor.textView.insertText("hello", replacementRange: editor.textView.selectedRange())
+            check("live: Bold in an empty line types inside the pair", editor.string == "**hello**", editor.string.debugDescription)
+            document.updateChangeCount(.changeCleared)
+            document.close()
+        }
+
         // Every Format menu item applied, then applied again to remove it, as one named undo step.
         let format = NSApp.mainMenu?.items.first { $0.title == "Format" }?.submenu
         let expected: [(FormatItem, String)] = [
@@ -289,6 +300,7 @@ enum SelfTest {
         if let (document, editor) = try await openLive("one\n", named: "live-format.md", in: folder) {
             let textView = editor.textView
             var viaMenu = true
+            var missed: [String] = []
             // Each menu choice is its own event in use; here nothing ends an event, so undo groups by hand.
             textView.undoManager?.groupsByEvent = false
             defer { textView.undoManager?.groupsByEvent = true }
@@ -298,7 +310,7 @@ enum SelfTest {
                     let before = editor.string
                     format?.performActionForItem(at: index)
                     await waitUntil(.milliseconds(300)) { editor.string != before }
-                    if editor.string == before { viaMenu = false; item.perform(on: textView) }
+                    if editor.string == before { viaMenu = false; missed.append(item.title); item.perform(on: textView) }
                 }
                 textView.setSelectedRange(NSRange(location: 1, length: 0))
                 editor.settleSelection()
@@ -315,7 +327,7 @@ enum SelfTest {
                 if editor.string != "one\n" { editor.load("one\n", newline: "\n") }
             }
             if NSApp.isActive {
-                check("live: Format items run through the menu", viaMenu)
+                check("live: Format items run through the menu", viaMenu, "\(missed)")
             } else {
                 // Launched in the background (open -g) there is no main window, so the menu items are disabled and
                 // each item ran through the same action the menu sends (FormatItem.perform).
@@ -450,7 +462,9 @@ enum SelfTest {
     private static func checkFormatMenu() {
         let format = NSApp.mainMenu?.items.first { $0.title == "Format" }?.submenu
         let items = format?.items.filter { !$0.isSeparatorItem } ?? []
-        check("menu: Format lists every style", items.map(\.title) == FormatItem.allCases.map(\.title), "\(items.map(\.title))")
+        let styles = items.map(\.title).filter { $0 != "Mark as Checked" }
+        check("menu: Format lists every style", styles == FormatItem.allCases.map(\.title), "\(items.map(\.title))")
+        check("menu: Format has Mark as Checked (⇧⌘U)", items.contains { $0.title == "Mark as Checked" && $0.keyEquivalent == "u" })
         let wrong = FormatItem.allCases.filter { item in
             guard let menuItem = items.first(where: { $0.title == item.title }) else { return true }
             let modifiers = item.shortcut.modifiers

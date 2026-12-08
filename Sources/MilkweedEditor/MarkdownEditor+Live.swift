@@ -539,6 +539,142 @@ extension MarkdownEditor {
         return nil
     }
 
+    // MARK: Table column handles
+
+    struct TableEdge {
+        var key: String
+        /// The column after the edge (1…).
+        var column: Int
+        var location: Int
+        var value: LiveDecoration.Value
+        /// The text start's x in view coordinates.
+        var originX: CGFloat
+    }
+
+    /// The table column edge within a few points of `point` (view coordinates), in Live.
+    func tableEdge(at point: NSPoint) -> TableEdge? {
+        guard isLive, let textLayout = textView.textLayoutManager else { return nil }
+        let origin = textView.textContainerOrigin
+        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard let fragment = textLayout.textLayoutFragment(for: local) as? LiveLayoutFragment else { return nil }
+        let d = fragment.decoration
+        guard d.tableRow, d.tableStarts.count > 1 else { return nil }
+        let padding = textLayout.textContainer?.lineFragmentPadding ?? 0
+        let originX = origin.x + padding + d.textStart
+        for j in 1..<d.tableStarts.count where abs(point.x - (originX + d.tableEdge(j))) <= 4 {
+            let location = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
+            return TableEdge(key: d.tableKey, column: j, location: location, value: d, originX: originX)
+        }
+        return nil
+    }
+
+    /// The point on a table's column edge before `column`, on the row at `location` (view coordinates; self-test).
+    public func tableEdgePoint(row location: Int, column: Int) -> NSPoint? {
+        guard let textLayout = textView.textLayoutManager,
+              let target = contentStorage.location(contentStorage.documentRange.location, offsetBy: location) else { return nil }
+        var point: NSPoint?
+        textLayout.enumerateTextLayoutFragments(from: target, options: [.ensuresLayout]) { fragment in
+            if let live = fragment as? LiveLayoutFragment, live.decoration.tableRow, column < live.decoration.tableStarts.count {
+                let d = live.decoration
+                let padding = textLayout.textContainer?.lineFragmentPadding ?? 0
+                point = NSPoint(x: textView.textContainerOrigin.x + padding + d.textStart + d.tableEdge(column),
+                                y: textView.textContainerOrigin.y + fragment.layoutFragmentFrame.midY)
+            }
+            return false
+        }
+        return point
+    }
+
+    /// Drags the column edge at `point` by `dx` points (self-test); a double-click when `dx` is nil. False when
+    /// there's no edge there.
+    public func simulateTableDrag(at point: NSPoint, by dx: CGFloat?) -> Bool {
+        guard let edge = tableEdge(at: point) else { return false }
+        if let dx {
+            moveTableEdge(edge, by: dx, from: fractions(for: edge))
+            onTableWidthsChange?(tableWidths)
+        } else if let window = textView.window,
+                  let down = NSEvent.mouseEvent(with: .leftMouseDown, location: textView.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1) {
+            dragTableEdge(edge, with: down)
+        }
+        return true
+    }
+
+    /// One step of a drag: the edge `dx` points from where it started (`start`, the widths then).
+    func moveTableEdge(_ edge: TableEdge, by dx: CGFloat, from start: [CGFloat]) {
+        let d = edge.value
+        let available = max(1, d.tableAvailable)
+        let columns = d.tableStarts.count
+        let minimum = max(d.tableGap * 2, 40) / available
+        let lastMinimum: CGFloat = 1.0 / 8
+        let gaps = d.tableGap * CGFloat(columns - 1) / available
+        var widths = start
+        let i = edge.column - 1
+        var delta = max(dx / available, minimum - widths[i])
+        if edge.column < columns - 1 {
+            delta = min(delta, widths[edge.column] - minimum)
+            widths[edge.column] -= delta
+        } else {
+            // The last column keeps at least an eighth of the width.
+            let others = widths.reduce(0, +) - widths[i]
+            delta = min(delta, 1 - lastMinimum - gaps - others - widths[i])
+        }
+        widths[i] += delta
+        tableWidths[edge.key] = widths
+        redrawTable(at: edge.location, restyle: true)
+    }
+
+    /// The table holding `location`, whole lines.
+    func tableRange(containing location: Int) -> NSRange? {
+        guard let tree else { return nil }
+        var found: TextSpan?
+        tree.forEachNode(touching: TextSpan(location: location, length: 0)) { node in
+            if case .table = node.kind, found == nil { found = node.range }
+        }
+        guard let found else { return nil }
+        return lineRange(found.nsRange)
+    }
+
+    /// Redraws the table's rows (hover changes, drags).
+    func redrawTable(at location: Int, restyle: Bool) {
+        guard let range = tableRange(containing: location) else { return }
+        if restyle { apply(range) }
+        guard let start = contentStorage.location(contentStorage.documentRange.location, offsetBy: range.location),
+              let end = contentStorage.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return }
+        textView.textLayoutManager?.invalidateRenderingAttributes(for: textRange)
+        textView.textLayoutManager?.invalidateLayout(for: textRange)
+    }
+
+    /// The widths the table at `edge` has now, as fractions (each column but the last).
+    private func fractions(for edge: TableEdge) -> [CGFloat] {
+        if let set = tableWidths[edge.key], set.count == edge.value.tableStarts.count - 1 { return set }
+        let d = edge.value
+        return (0..<(d.tableStarts.count - 1)).map { j in
+            max(0, d.tableStarts[j + 1] - d.tableStarts[j] - d.tableGap) / max(1, d.tableAvailable)
+        }
+    }
+
+    /// Drags a column edge: the column before it grows or shrinks, the column after it gives or takes the
+    /// difference (the last column takes whatever is left). Double-click goes back to automatic widths.
+    func dragTableEdge(_ edge: TableEdge, with event: NSEvent) {
+        if event.clickCount == 2 {
+            tableWidths[edge.key] = nil
+            onTableWidthsChange?(tableWidths)
+            redrawTable(at: edge.location, restyle: true)
+            return
+        }
+        guard let window = textView.window else { return }
+        let start = fractions(for: edge)
+        let startX = textView.convert(event.locationInWindow, from: nil).x
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            moveTableEdge(edge, by: textView.convert(next.locationInWindow, from: nil).x - startX, from: start)
+            NSCursor.resizeLeftRight.set()
+            if next.type == .leftMouseUp { break }
+        }
+        onTableWidthsChange?(tableWidths)
+    }
+
     /// The checkbox frame of the task item at `location`, in view coordinates (self-test).
     public func checkboxFrame(at location: Int) -> NSRect? {
         guard let textLayout = textView.textLayoutManager,
@@ -647,12 +783,32 @@ extension MarkdownTextView {
                 editor.follow(destination)
                 return
             }
+            if let edge = editor.tableEdge(at: point) { editor.dragTableEdge(edge, with: event); return }
             if editor.toggleCheckbox(at: point) { return }
             if editor.copyCodeBlock(at: point) { return }
         }
         isTrackingMouse = true
         super.mouseDown(with: event)
         isTrackingMouse = false
+    }
+
+    override public func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard let editor else { return }
+        let edge = editor.tableEdge(at: convert(event.locationInWindow, from: nil))
+        if edge != nil { NSCursor.resizeLeftRight.set() }
+        let hover = edge.map { (key: $0.key, column: $0.column) }
+        guard hover?.key != hoveredTableEdge?.key || hover?.column != hoveredTableEdge?.column else { return }
+        let old = hoveredTableLocation
+        hoveredTableEdge = hover
+        hoveredTableLocation = edge?.location
+        if let old { editor.redrawTable(at: old, restyle: false) }
+        if let edge { editor.redrawTable(at: edge.location, restyle: false) }
+    }
+
+    override public func cursorUpdate(with event: NSEvent) {
+        if hoveredTableEdge != nil { NSCursor.resizeLeftRight.set(); return }
+        super.cursorUpdate(with: event)
     }
 
     override public func menu(for event: NSEvent) -> NSMenu? {

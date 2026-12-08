@@ -57,6 +57,15 @@ nonisolated final class LiveDecoration: NSObject, Sendable {
         var tableRow = false
         var tableHeader = false
         var tableWidth: CGFloat = 0
+        /// The table's header text, which names it for widths set by hand (`LiveTheme.tableWidths`).
+        var tableKey = ""
+        /// Where each column starts, from the text start, and the width the table may use.
+        var tableStarts: [CGFloat] = []
+        var tableAvailable: CGFloat = 0
+        var tableGap: CGFloat = 0
+
+        /// The edge before column `j` (1…), from the text start: halfway across the gap.
+        func tableEdge(_ j: Int) -> CGFloat { (tableStarts[j] - tableGap / 2).rounded() }
     }
 
     let value: Value
@@ -75,6 +84,9 @@ final class LiveTheme {
     /// Space inside an inline code fill at each end.
     let inlinePad: CGFloat
     let hiddenFont = NSFont.systemFont(ofSize: 0.01)
+    /// Column widths the user set by dragging, by table (its header text): each column but the last, as a
+    /// fraction of the width the table may use. The last column takes what's left. View-only, never in the file.
+    var tableWidths: [String: [CGFloat]] = [:]
     let listStep: CGFloat
     let quoteStep: CGFloat
     let codePad: CGFloat
@@ -196,8 +208,12 @@ final class LiveTheme {
     }
 
     /// A table row's decoration: the rule under it, `width` long.
-    func tableDecoration(for line: LivePresentation.Line, header: Bool, width: CGFloat) -> LiveDecoration {
+    func tableDecoration(for line: LivePresentation.Line, header: Bool, width: CGFloat, key: String, starts: [CGFloat], available: CGFloat) -> LiveDecoration {
         var value = LiveDecoration.Value()
+        value.tableKey = key
+        value.tableStarts = starts.map { $0.rounded() }
+        value.tableAvailable = available.rounded()
+        value.tableGap = (em * 1.2).rounded()
         value.quoteDepth = line.quoteDepth
         value.quoteStep = quoteStep
         value.textStart = CGFloat(line.quoteDepth) * quoteStep + CGFloat(line.listDepth) * listStep
@@ -311,6 +327,13 @@ extension LiveStyler {
     /// column for the whole table (the last keeps at least 42 % of the width), then spaces each
     /// cell with kerning on the last hidden character before it. A row too long for the column wraps under its
     /// last cell.
+    /// A table's name for widths set by hand: its header cells' text.
+    static func tableKey(_ table: LivePresentation.Table, in storage: NSTextStorage) -> String {
+        guard let header = table.rows.first else { return "" }
+        let text = storage.string as NSString
+        return header.cells.map { $0.content.end <= text.length ? text.substring(with: $0.content.nsRange) : "" }.joined(separator: "|")
+    }
+
     static func layOutTables(_ presentation: LivePresentation, in storage: NSTextStorage, range: NSRange, theme: LiveTheme) {
         var done = Set<TextSpan>()
         let upper = NSMaxRange(range)
@@ -336,7 +359,13 @@ extension LiveStyler {
             }
             let indent = CGFloat(line.quoteDepth) * theme.quoteStep + CGFloat(line.listDepth) * theme.listStep
             let available = max(200, theme.theme.measure - indent)
-            if columns > 1 {
+            let key = tableKey(table, in: storage)
+            if columns > 1, let set = theme.tableWidths[key], set.count == columns - 1 {
+                // Set by hand: the last column takes what's left, at least an eighth of the width.
+                for j in 0..<(columns - 1) { widths[j] = (set[j] * available).rounded() }
+                let used = widths[0..<(columns - 1)].reduce(0, +) + gap * CGFloat(columns - 1)
+                widths[columns - 1] = max((available / 8).rounded(), available - used)
+            } else if columns > 1 {
                 // The last column keeps at least 42 % of the width (it wraps); the others share the rest in
                 // proportion to their widest cells, and keep their natural width when that fits.
                 let last = min(widths[columns - 1], (available * 0.42).rounded())
@@ -348,7 +377,7 @@ extension LiveStyler {
             }
             var starts = [CGFloat](repeating: 0, count: columns)
             for j in 1..<max(1, columns) where columns > 1 { starts[j] = starts[j - 1] + widths[j - 1] + gap }
-            let tableWidth = min(available, starts[columns - 1] + widths[columns - 1])
+            let tableWidth = theme.tableWidths[key] != nil ? available : min(available, starts[columns - 1] + widths[columns - 1])
 
             for (index, row) in table.rows.enumerated() {
                 let lineRange = row.line.nsRange
@@ -379,7 +408,7 @@ extension LiveStyler {
                 paragraph.headIndent = indent + starts[columns - 1]
                 let full = NSRange(location: lineRange.location, length: min(length, NSMaxRange(storage.mutableString.lineRange(for: lineRange))) - lineRange.location)
                 storage.addAttribute(.paragraphStyle, value: paragraph, range: full)
-                storage.addAttribute(.milkweedDecoration, value: theme.tableDecoration(for: line, header: row.header, width: tableWidth), range: full)
+                storage.addAttribute(.milkweedDecoration, value: theme.tableDecoration(for: line, header: row.header, width: tableWidth, key: key, starts: starts, available: available), range: full)
             }
         }
     }
@@ -436,6 +465,17 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
               let textView = manager.textContainer?.textView as? MarkdownTextView else { return false }
         let location = content.offset(from: content.documentRange.location, to: rangeInElement.location)
         return MainActor.assumeIsolated { textView.copiedCodeLine == location }
+    }
+
+    /// The column edge the pointer is over in this fragment's table, if any (the text view tracks it).
+    private var hoveredEdge: Int? {
+        guard decoration.tableRow, let textView = textLayoutManager?.textContainer?.textView as? MarkdownTextView else { return nil }
+        let key = decoration.tableKey
+        nonisolated(unsafe) var edge: Int?
+        MainActor.assumeIsolated {
+            if let hover = textView.hoveredTableEdge, hover.key == key { edge = hover.column }
+        }
+        return edge
     }
 
     /// Rounded fills behind inline code, padded at each end by the kerning `LiveStyler` leaves around the run.
@@ -530,6 +570,11 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
         if d.tableRow {
             (d.tableHeader ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setFill()
             CGRect(x: point.x + columnX + d.textStart, y: point.y + height - 1, width: max(0, min(d.tableWidth, width - d.textStart)), height: 1).fill()
+        }
+        if d.tableRow, let edge = hoveredEdge, edge < d.tableStarts.count {
+            // The grab handle: a line down the column edge, through every row.
+            EditorTheme.accent.withAlphaComponent(0.7).setFill()
+            CGRect(x: point.x + columnX + d.textStart + d.tableEdge(edge) - 1, y: point.y, width: 2, height: height).fill()
         }
         drawInlineCodeFills(at: point)
         NSGraphicsContext.restoreGraphicsState()

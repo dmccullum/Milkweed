@@ -212,9 +212,9 @@ enum SelfTest {
     private static func checkViewMenu() {
         let view = NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu
         let titles = view?.items.map(\.title) ?? []
-        let live = view?.items.first { $0.title == "Live" }, source = view?.items.first { $0.title == "Source" }
+        let live = view?.items.first { $0.title == "Formatted" }, source = view?.items.first { $0.title == "Source" }
         let sidebar = view?.items.first { $0.title == "Show Sidebar" || $0.title == "Hide Sidebar" }
-        check("menu: View has Live ⌘1 and Source ⌘2",
+        check("menu: View has Formatted ⌘1 and Source ⌘2",
               live?.keyEquivalent == "1" && live?.keyEquivalentModifierMask == .command
                 && source?.keyEquivalent == "2" && source?.keyEquivalentModifierMask == .command, "\(titles)")
         check("menu: View has Show/Hide Sidebar ⌃⌘S", sidebar?.keyEquivalent == "s" && sidebar?.keyEquivalentModifierMask == [.control, .command])
@@ -279,6 +279,29 @@ enum SelfTest {
                 check("live: mode switches never change the file", try Data(contentsOf: url) == original)
                 document.close()
             }
+        }
+
+        // Table column handles: an edge is found where it's drawn, a drag moves it and sets a width by hand,
+        // a double-click goes back to automatic widths. The file never changes.
+        let table = "| Path | Holds |\n|---|---|\n| `a/very/long/path/to/a/file.md` | Short |\n"
+        if let (document, editor) = try await openLive(table, named: "live-table-handles.md", in: folder) {
+            editor.textView.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            let row = (table as NSString).range(of: "| `a").location
+            if let before = editor.tableEdgePoint(row: row, column: 1) {
+                let dragged = editor.simulateTableDrag(at: before, by: -60)
+                let after = editor.tableEdgePoint(row: row, column: 1)
+                check("live: dragging a table column edge moves it", dragged && (after.map { abs($0.x - (before.x - 60)) <= 2 } ?? false),
+                      "\(before.x) → \(after?.x ?? -1)")
+                check("live: a dragged width is kept by table", editor.tableWidths.count == 1)
+                check("live: dragging a column edge leaves the text alone", editor.string == table)
+                if let after { _ = editor.simulateTableDrag(at: after, by: nil) }
+                let reset = editor.tableEdgePoint(row: row, column: 1)
+                check("live: double-clicking a column edge resets it", editor.tableWidths.isEmpty && (reset.map { abs($0.x - before.x) <= 1 } ?? false))
+            } else {
+                check("live: table column edge found", false)
+            }
+            document.updateChangeCount(.changeCleared)
+            document.close()
         }
 
         // Bold in an empty document: `****` alone would be a rule; the caret stays inside it for typing.

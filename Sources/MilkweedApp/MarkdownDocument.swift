@@ -172,6 +172,8 @@ final class MarkdownDocument: NSDocument {
         mode = EditorDefaults.mode(for: fileURL)
         let editor = MarkdownEditor(mode: mode, fontSize: EditorDefaults.fontSize, face: EditorDefaults.bodyFace)
         editor.undoManagerProvider = { [weak self] in self?.undoManager }
+        editor.tableWidths = EditorDefaults.tableWidths(for: fileURL)
+        editor.onTableWidthsChange = { [weak self] widths in EditorDefaults.setTableWidths(widths, for: self?.fileURL) }
         self.editor = editor
         let controller = MarkdownWindowController(editor: editor, mode: mode)
         controller.onModeChange = { [weak self] mode in self?.setMode(mode) }

@@ -12,7 +12,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Picker("Open Files In", selection: $defaultMode) {
-                Text("Live").tag(EditorMode.live)
+                Text("Formatted").tag(EditorMode.live)
                 Text("Source").tag(EditorMode.source)
             }
             Picker("Body Font", selection: $bodyFace) {
@@ -79,6 +79,23 @@ enum EditorDefaults {
         guard let mode = modes.removeValue(forKey: old.standardizedFileURL.path) else { return }
         modes[new.standardizedFileURL.path] = mode
         UserDefaults.standard.set(modes, forKey: fileModesKey)
+    }
+
+    /// Live table column widths set by dragging, per file: path → table header → fractions. Never in the file.
+    static let tableWidthsKey = "TableWidths"
+
+    static func tableWidths(for url: URL?) -> [String: [CGFloat]] {
+        guard modeOverride == nil, let url,
+              let stored = (UserDefaults.standard.dictionary(forKey: tableWidthsKey) as? [String: [String: [Double]]])?[url.standardizedFileURL.path]
+        else { return [:] }
+        return stored.mapValues { $0.map { CGFloat($0) } }
+    }
+
+    static func setTableWidths(_ widths: [String: [CGFloat]], for url: URL?) {
+        guard modeOverride == nil, let url else { return }
+        var all = UserDefaults.standard.dictionary(forKey: tableWidthsKey) as? [String: [String: [Double]]] ?? [:]
+        all[url.standardizedFileURL.path] = widths.isEmpty ? nil : widths.mapValues { $0.map { Double($0) } }
+        UserDefaults.standard.set(all, forKey: tableWidthsKey)
     }
 
     private static var fileModes: [String: String] {

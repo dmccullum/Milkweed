@@ -173,10 +173,10 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch identifier {
         case Self.modeItem:
-            let group = NSToolbarItemGroup(itemIdentifier: identifier, titles: ["Live", "Source"], selectionMode: .selectOne,
-                                           labels: ["Live", "Source"], target: self, action: #selector(modeSegmentChanged(_:)))
+            let group = NSToolbarItemGroup(itemIdentifier: identifier, titles: ["Formatted", "Source"], selectionMode: .selectOne,
+                                           labels: ["Formatted", "Source"], target: self, action: #selector(modeSegmentChanged(_:)))
             group.label = "Mode"
-            group.toolTip = "Live ⌘1 · Source ⌘2"
+            group.toolTip = "Formatted ⌘1 · Source ⌘2"
             group.controlRepresentation = .expanded
             group.selectedIndex = mode == .live ? 0 : 1
             modeGroup = group

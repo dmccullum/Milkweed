@@ -18,6 +18,20 @@ public final class MarkdownTextView: NSTextView {
     var isTrackingMouse = false
     /// The code block line whose Copy button shows a tick, for 1.2 s after a copy.
     var copiedCodeLine: Int?
+    /// The table column edge under the pointer (Live): its table's key and the column after it.
+    var hoveredTableEdge: (key: String, column: Int)?
+    var hoveredTableLocation: Int?
+    private var pointerArea: NSTrackingArea?
+
+    /// Pointer moves, for the table column handles.
+    override public func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if pointerArea == nil {
+            let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            pointerArea = area
+        }
+    }
 
     func flashCopied(line: Int, range: NSTextRange) {
         copiedCodeLine = line
@@ -77,7 +91,16 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     public private(set) var face: BodyFace
     var theme: EditorTheme
     /// Live's fonts and paragraph styles; nil in Source.
-    var liveTheme: LiveTheme?
+    var liveTheme: LiveTheme? {
+        didSet { liveTheme?.tableWidths = tableWidths }
+    }
+    /// Live table column widths set by dragging, by table header (fractions; see `LiveTheme.tableWidths`).
+    /// View-only: the document keeps them in the app's defaults, never in the file.
+    public var tableWidths: [String: [CGFloat]] = [:] {
+        didSet { liveTheme?.tableWidths = tableWidths }
+    }
+    /// Called after a drag or reset changes `tableWidths`.
+    public var onTableWidthsChange: (([String: [CGFloat]]) -> Void)?
     /// Constructs shown as typed after ⌘Z undid their conversion (node or prefix-marker ranges).
     var revealed = Set<TextSpan>()
     /// Syntax characters typed in Live that are still plain text (an unclosed `**`), dimmed until the caret leaves

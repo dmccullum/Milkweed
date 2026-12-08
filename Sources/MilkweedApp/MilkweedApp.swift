@@ -224,7 +224,7 @@ struct ViewCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .sidebar) {
-            Toggle("Live", isOn: binding(.live))
+            Toggle("Formatted", isOn: binding(.live))
                 .keyboardShortcut("1")
                 .disabled(app.document == nil)
             Toggle("Source", isOn: binding(.source))

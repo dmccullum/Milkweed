@@ -35,12 +35,35 @@ final class MilkweedAppDelegate: NSObject, NSApplicationDelegate {
             Task { await SelfTest.run() }
             return
         }
+        // MILKWEED_SNAPSHOT="file.md|out.png[|caret offset]": opens the file, draws its window into a PNG and quits
+        // (for checking layout without capturing the screen). An environment variable, because AppKit would try
+        // to open path arguments as documents.
+        if let spec = ProcessInfo.processInfo.environment["MILKWEED_SNAPSHOT"]?.split(separator: "|").map(String.init), spec.count >= 2 {
+            let source = URL(fileURLWithPath: spec[0]), out = URL(fileURLWithPath: spec[1])
+            let caret = spec.count > 2 ? Int(spec[2]) : nil
+            Task {
+                do { try await Self.snapshot(source, to: out, caret: caret) } catch { print("SNAPSHOT_FAILED \(error)") }
+                exit(0)
+            }
+            return
+        }
         // Launched on its own (not by opening a file): show the Open panel, like TextEdit.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
             if NSDocumentController.shared.documents.isEmpty && !arguments.contains("--no-open-panel") {
                 NSDocumentController.shared.openDocument(nil)
             }
         }
+    }
+
+    private static func snapshot(_ source: URL, to out: URL, caret: Int?) async throws {
+        let (opened, _) = try await NSDocumentController.shared.openDocument(withContentsOf: source, display: true)
+        if let caret, let editor = (opened as? MarkdownDocument)?.editor { editor.textView.setSelectedRange(NSRange(location: caret, length: 0)) }
+        try await Task.sleep(for: .seconds(1.5))
+        guard let view = (opened as? MarkdownDocument)?.editor?.textView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.visibleRect) else { print("SNAPSHOT_FAILED no editor"); return }
+        view.cacheDisplay(in: view.visibleRect, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: out)
+        print("SNAPSHOT_WRITTEN \(out.path)")
     }
 
     /// Back from another app (a `git pull`, a shell edit): reload unedited documents whose files changed.

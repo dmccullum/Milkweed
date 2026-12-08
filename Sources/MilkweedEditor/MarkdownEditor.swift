@@ -383,7 +383,8 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
             let range = Self.widenedToTables(range, tree: tree, length: storage.length, lineRange: lineRange)
             let selection = textView.selectedRange()
             let presentation = LivePresentation(tree: tree, text: storage.mutableString, range: TextSpan(range),
-                                                caret: selection.length == 0 ? selection.location : nil, revealed: revealed,
+                                                caret: selection.length == 0 ? selection.location : nil,
+                                                selection: TextSpan(selection), revealed: revealed,
                                                 typingLine: typingPrefixLine)
             storage.beginEditing()
             LiveStyler.apply(presentation, to: storage, range: range, theme: liveTheme, pending: pending)

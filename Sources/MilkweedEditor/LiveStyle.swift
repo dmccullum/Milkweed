@@ -63,6 +63,10 @@ nonisolated final class LiveDecoration: NSObject, Sendable {
         var tableStarts: [CGFloat] = []
         var tableAvailable: CGFloat = 0
         var tableGap: CGFloat = 0
+        /// A table row drawn as a grid (the selection is elsewhere): each cell's text, wrapped to its column's
+        /// width, and where each cell ends from the row's start (a click there puts the caret at the end).
+        var tableCells: TableCells?
+        var tableColumnWidths: [CGFloat] = []
 
         /// The edge before column `j` (1…), from the text start: halfway across the gap.
         func tableEdge(_ j: Int) -> CGFloat { (tableStarts[j] - tableGap / 2).rounded() }
@@ -72,6 +76,59 @@ nonisolated final class LiveDecoration: NSObject, Sendable {
     init(_ value: Value) { self.value = value }
     override func isEqual(_ object: Any?) -> Bool { (object as? LiveDecoration)?.value == value }
     override var hash: Int { value.hashValue }
+}
+
+/// A grid table row's cell text, copied from the styled row before it was hidden.
+nonisolated struct TableCells: Hashable, @unchecked Sendable {
+    var strings: [NSAttributedString]
+    var ends: [Int]
+}
+
+/// Lays out, measures and draws one table cell's text with TextKit 1, apart from the text view.
+@MainActor enum TableCellText {
+    private static func layout(_ string: NSAttributedString, width: CGFloat) -> (NSTextStorage, NSLayoutManager, NSTextContainer) {
+        let storage = NSTextStorage(attributedString: string)
+        let manager = NSLayoutManager()
+        manager.usesFontLeading = true
+        let container = NSTextContainer(size: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        return (storage, manager, container)
+    }
+
+    static func height(_ string: NSAttributedString, width: CGFloat) -> CGFloat {
+        let (storage, manager, container) = layout(string, width: width)
+        return withExtendedLifetime(storage) { manager.usedRect(for: container).height.rounded(.up) }
+    }
+
+    /// Draws `string` from `origin` (flipped coordinates), with inline code on its rounded fill.
+    static func draw(_ string: NSAttributedString, at origin: CGPoint, width: CGFloat) {
+        let (storage, manager, container) = layout(string, width: width)
+        withExtendedLifetime(storage) {
+            string.enumerateAttribute(.milkweedInlineCode, in: NSRange(location: 0, length: string.length)) { value, r, _ in
+                guard value != nil, r.length > 0 else { return }
+                let font = string.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont
+                    ?? NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+                let kern = (string.attribute(.kern, at: NSMaxRange(r) - 1, effectiveRange: nil) as? CGFloat) ?? 0
+                let pad = max(0, kern - 1)
+                let glyphs = manager.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+                manager.enumerateLineFragments(forGlyphRange: glyphs) { line, _, _, lineGlyphs, _ in
+                    let part = NSIntersectionRange(glyphs, lineGlyphs)
+                    guard part.length > 0 else { return }
+                    let bounds = manager.boundingRect(forGlyphRange: part, in: container)
+                    let baseline = line.minY + manager.location(forGlyphAt: part.location).y
+                    let trailing = NSMaxRange(part) == NSMaxRange(glyphs) ? kern : 0
+                    let rect = CGRect(x: origin.x + bounds.minX - pad, y: origin.y + baseline - font.ascender - 1.5,
+                                      width: bounds.width - trailing + 2 * pad, height: font.ascender - font.descender + 3)
+                    EditorTheme.codeFill.setFill()
+                    NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+                }
+            }
+            manager.drawGlyphs(forGlyphRange: manager.glyphRange(for: container), at: origin)
+        }
+    }
 }
 
 /// Fonts and paragraph styles for Live at one size and face.
@@ -217,8 +274,11 @@ final class LiveTheme {
     }
 
     /// A table row's decoration: the rule under it, `width` long.
-    func tableDecoration(for line: LivePresentation.Line, header: Bool, width: CGFloat, key: String, starts: [CGFloat], available: CGFloat) -> LiveDecoration {
+    func tableDecoration(for line: LivePresentation.Line, header: Bool, width: CGFloat, key: String, starts: [CGFloat], available: CGFloat,
+                         cells: TableCells? = nil, columnWidths: [CGFloat] = []) -> LiveDecoration {
         var value = LiveDecoration.Value()
+        value.tableCells = cells
+        value.tableColumnWidths = cells == nil ? [] : columnWidths
         value.tableKey = key
         value.tableStarts = starts.map { $0.rounded() }
         value.tableAvailable = available.rounded()
@@ -234,6 +294,8 @@ final class LiveTheme {
 
     private func cached(_ value: LiveDecoration.Value) -> LiveDecoration {
         if let cached = decorations[value] { return cached }
+        // Grid table rows carry their text, so the cache can grow with every edit: start over now and then.
+        if decorations.count > 4000 { decorations.removeAll() }
         let decoration = LiveDecoration(value)
         decorations[value] = decoration
         return decoration
@@ -360,11 +422,8 @@ extension LiveStyler {
                 return storage.attributedSubstring(from: span.nsRange).size().width
             }
             var widths = [CGFloat](repeating: 0, count: columns)
-            var measured: [[CGFloat]] = []
             for row in table.rows {
-                let cells = row.cells.map { width($0.content) }
-                for (j, w) in cells.enumerated() where j < columns { widths[j] = max(widths[j], w) }
-                measured.append(cells)
+                for (j, cell) in row.cells.enumerated() where j < columns { widths[j] = max(widths[j], width(cell.content)) }
             }
             let indent = CGFloat(line.quoteDepth) * theme.quoteStep + CGFloat(line.listDepth) * theme.listStep
             let available = max(200, theme.theme.measure - indent)
@@ -375,49 +434,77 @@ extension LiveStyler {
                 let used = widths[0..<(columns - 1)].reduce(0, +) + gap * CGFloat(columns - 1)
                 widths[columns - 1] = max((available / 8).rounded(), available - used)
             } else if columns > 1 {
-                // The last column keeps at least 42 % of the width (it wraps); the others share the rest in
-                // proportion to their widest cells, and keep their natural width when that fits.
-                let last = min(widths[columns - 1], (available * 0.42).rounded())
-                let room = available - last - gap * CGFloat(columns - 1)
-                let natural = widths[0..<(columns - 1)].reduce(0, +)
-                if natural > room, natural > 0 {
-                    for j in 0..<(columns - 1) { widths[j] = (widths[j] * room / natural).rounded(.down) }
+                // Every column wraps. A column that fits in an even share of the room keeps its natural width;
+                // the others share what's left in proportion to their widest cells.
+                var room = available - gap * CGFloat(columns - 1)
+                if widths.reduce(0, +) > room {
+                    var open = Set(0..<columns)
+                    var changed = true
+                    while changed, !open.isEmpty {
+                        changed = false
+                        let share = room / CGFloat(open.count)
+                        for j in open where widths[j] <= share { room -= widths[j]; open.remove(j); changed = true }
+                    }
+                    let natural = open.reduce(0) { $0 + widths[$1] }
+                    for j in open where natural > 0 { widths[j] = max(40, (widths[j] * room / natural).rounded(.down)) }
                 }
             }
             var starts = [CGFloat](repeating: 0, count: columns)
             for j in 1..<max(1, columns) where columns > 1 { starts[j] = starts[j - 1] + widths[j - 1] + gap }
             let tableWidth = theme.tableWidths[key] != nil ? available : min(available, starts[columns - 1] + widths[columns - 1])
 
-            for (index, row) in table.rows.enumerated() {
+            for row in table.rows {
                 let lineRange = row.line.nsRange
                 guard lineRange.location >= range.location, lineRange.location < upper, row.line.end <= length else { continue }
-                // Spacing for each cell, kerned onto the hidden run before it.
-                var x: CGFloat = 0
-                for (j, cell) in row.cells.enumerated() where j < columns {
-                    let w = measured[index][j]
-                    var target = starts[j]
-                    switch j < table.alignments.count ? table.alignments[j] : .none {
-                    case .right: target += max(0, widths[j] - w)
-                    case .center: target += max(0, (widths[j] - w) / 2).rounded()
-                    default: break
-                    }
-                    if j > 0 { target = max(target, x + (theme.em * 0.6).rounded()) }
-                    let before = j == 0 ? row.leading : row.cells[j - 1].after
-                    if let before, before.length > 0 {
-                        storage.addAttribute(.kern, value: target - x, range: NSRange(location: before.end - 1, length: 1))
-                    } else {
-                        target = x
-                    }
-                    x = target + w
-                }
-                let paragraph = NSMutableParagraphStyle()
-                if let current = storage.attribute(.paragraphStyle, at: lineRange.location, effectiveRange: nil) as? NSParagraphStyle {
-                    paragraph.setParagraphStyle(current)
-                }
-                paragraph.headIndent = indent + starts[columns - 1]
                 let full = NSRange(location: lineRange.location, length: min(length, NSMaxRange(storage.mutableString.lineRange(for: lineRange))) - lineRange.location)
-                storage.addAttribute(.paragraphStyle, value: paragraph, range: full)
-                storage.addAttribute(.milkweedDecoration, value: theme.tableDecoration(for: line, header: row.header, width: tableWidth, key: key, starts: starts, available: available), range: full)
+                do {
+                    // A grid row: copy each cell's styled text for the fragment to draw, wrapped to its column, then
+                    // hide the row's own text on one line as tall as the tallest cell.
+                    let rowFont = row.header ? theme.theme.bold : theme.theme.regular
+                    let natural = LiveTheme.naturalHeight(rowFont)
+                    var strings: [NSAttributedString] = []
+                    var ends: [Int] = []
+                    var height = natural + max(0, theme.theme.lineHeight - natural)
+                    for j in 0..<columns {
+                        let cell = j < row.cells.count ? row.cells[j] : nil
+                        let string = NSMutableAttributedString(attributedString: cell.map { storage.attributedSubstring(from: $0.content.nsRange) }
+                                                               ?? NSAttributedString())
+                        let style = NSMutableParagraphStyle()
+                        switch j < table.alignments.count ? table.alignments[j] : .none {
+                        case .right: style.alignment = .right
+                        case .center: style.alignment = .center
+                        default: style.alignment = .left
+                        }
+                        style.minimumLineHeight = natural
+                        style.lineSpacing = max(0, theme.theme.lineHeight - natural)
+                        let all = NSRange(location: 0, length: string.length)
+                        // A cell that opens with inline code: its wrapped lines start where the code does, after the
+                        // fill's padding.
+                        var first = 0
+                        while first < string.length, string.attribute(.milkweedHidden, at: first, effectiveRange: nil) != nil { first += 1 }
+                        if first < string.length, string.attribute(.milkweedInlineCode, at: first, effectiveRange: nil) != nil {
+                            style.headIndent = theme.inlinePad + 1
+                        }
+                        string.addAttribute(.paragraphStyle, value: style, range: all)
+                        string.removeAttribute(.milkweedDecoration, range: all)
+                        // TextKit 1 leaves the line spacing off the last line: add it back, as under one-line rows.
+                        if string.length > 0 { height = max(height, TableCellText.height(string, width: widths[j]) + style.lineSpacing) }
+                        strings.append(string)
+                        ends.append((cell?.content.end ?? row.line.end) - row.line.location)
+                    }
+                    storage.addAttributes([.font: theme.hiddenFont, .foregroundColor: NSColor.clear], range: lineRange)
+                    storage.removeAttribute(.milkweedInlineCode, range: lineRange)
+                    let paragraph = NSMutableParagraphStyle()
+                    if let current = storage.attribute(.paragraphStyle, at: lineRange.location, effectiveRange: nil) as? NSParagraphStyle {
+                        paragraph.setParagraphStyle(current)
+                    }
+                    paragraph.minimumLineHeight = height
+                    paragraph.maximumLineHeight = height
+                    paragraph.lineSpacing = 0
+                    storage.addAttribute(.paragraphStyle, value: paragraph, range: full)
+                    storage.addAttribute(.milkweedDecoration, value: theme.tableDecoration(for: line, header: row.header, width: tableWidth, key: key, starts: starts, available: available,
+                                                                                            cells: TableCells(strings: strings, ends: ends), columnWidths: widths), range: full)
+                }
             }
         }
     }
@@ -594,7 +681,18 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
             EditorTheme.accent.withAlphaComponent(0.7).setFill()
             CGRect(x: point.x + columnX + d.textStart + d.tableEdge(edge) - 1, y: point.y, width: 2, height: rowHeight).fill()
         }
-        drawInlineCodeFills(at: point)
+        if d.tableCells == nil { drawInlineCodeFills(at: point) }
+        if let cells = d.tableCells, let first = textLineFragments.first {
+            let top = point.y + first.typographicBounds.minY
+            let left = point.x + columnX + d.textStart
+            nonisolated(unsafe) let strings = cells.strings
+            let starts = d.tableStarts, widths = d.tableColumnWidths
+            MainActor.assumeIsolated {
+                for (j, string) in strings.enumerated() where j < starts.count && j < widths.count && string.length > 0 {
+                    TableCellText.draw(string, at: CGPoint(x: left + starts[j], y: top), width: widths[j])
+                }
+            }
+        }
         NSGraphicsContext.restoreGraphicsState()
 
         super.draw(at: point, in: context)

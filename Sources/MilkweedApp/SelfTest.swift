@@ -281,6 +281,23 @@ enum SelfTest {
             }
         }
 
+        // Tables draw as a grid whose cells all wrap; with the caret in the table its rows show as Markdown.
+        let wide = "| Path | Holds |\n|---|---|\n| `\(String(repeating: "a/long/folder/", count: 12))file.md` | Short |\n| `b.md` | Short |\n\nAfter.\n"
+        if let (document, editor) = try await openLive(wide, named: "live-table-grid.md", in: folder) {
+            editor.textView.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            let long = (wide as NSString).range(of: "| `a").location, short = (wide as NSString).range(of: "| `b").location
+            let tall = editor.tableGridRowHeight(at: long), one = editor.tableGridRowHeight(at: short)
+            check("live: a long first-column cell wraps in the table grid", (tall ?? 0) > (one ?? .infinity) * 1.5,
+                  "\(tall ?? -1) vs \(one ?? -1)")
+            editor.textView.setSelectedRange(NSRange(location: short + 4, length: 0))
+            check("live: with the caret in a table its rows show as Markdown", editor.tableGridRowHeight(at: short) == nil)
+            editor.textView.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            check("live: leaving the table draws the grid again", editor.tableGridRowHeight(at: short) != nil)
+            check("live: the table grid leaves the text alone", editor.string == wide)
+            document.updateChangeCount(.changeCleared)
+            document.close()
+        }
+
         // Table column handles: an edge is found where it's drawn, a drag moves it and sets a width by hand,
         // a double-click goes back to automatic widths. The file never changes.
         let table = "| Path | Holds |\n|---|---|\n| `a/very/long/path/to/a/file.md` | Short |\n"

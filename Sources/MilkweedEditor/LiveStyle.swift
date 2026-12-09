@@ -589,16 +589,6 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
     }
 
     /// The column edge the pointer is over in this fragment's table, if any (the text view tracks it).
-    private var hoveredEdge: Int? {
-        guard decoration.tableRow, let textView = textLayoutManager?.textContainer?.textView as? MarkdownTextView else { return nil }
-        let key = decoration.tableKey
-        nonisolated(unsafe) var edge: Int?
-        MainActor.assumeIsolated {
-            if let hover = textView.hoveredTableEdge, hover.key == key { edge = hover.column }
-        }
-        return edge
-    }
-
     /// Rounded fills behind inline code, padded at each end by the kerning `LiveStyler` leaves around the run.
     private func drawInlineCodeFills(at point: CGPoint) {
         for line in textLineFragments {
@@ -694,11 +684,6 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
         if d.tableRow {
             (d.tableHeader ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setFill()
             CGRect(x: point.x + columnX + d.textStart, y: point.y + rowHeight - 1, width: max(0, min(d.tableWidth, width - d.textStart)), height: 1).fill()
-        }
-        if d.tableRow, let edge = hoveredEdge, edge < d.tableStarts.count {
-            // The grab handle: a line down the column edge, through every row.
-            EditorTheme.accent.withAlphaComponent(0.7).setFill()
-            CGRect(x: point.x + columnX + d.textStart + d.tableEdge(edge) - 1, y: point.y, width: 2, height: rowHeight).fill()
         }
         if d.tableCells == nil { drawInlineCodeFills(at: point) }
         if let cells = d.tableCells, let first = textLineFragments.first {

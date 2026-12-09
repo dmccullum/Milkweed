@@ -12,13 +12,14 @@ extension MarkdownEditor {
     }
 
     /// The grid row whose line holds `location`, if any.
-    func gridRow(at location: Int) -> GridRow? {
+    /// `forcingLayout` false: only a fragment that is laid out already (safe while TextKit is laying out).
+    func gridRow(at location: Int, forcingLayout: Bool = true) -> GridRow? {
         guard isLive, let textLayout = textView.textLayoutManager, location <= storage.length else { return nil }
         let line = lineRange(NSRange(location: location, length: 0))
         guard let target = contentStorage.location(contentStorage.documentRange.location, offsetBy: line.location) else { return nil }
         var row: GridRow?
-        textLayout.enumerateTextLayoutFragments(from: target, options: [.ensuresLayout]) { fragment in
-            if let live = fragment as? LiveLayoutFragment, live.decoration.tableCells != nil,
+        textLayout.enumerateTextLayoutFragments(from: target, options: forcingLayout ? [.ensuresLayout] : []) { fragment in
+            if let live = fragment as? LiveLayoutFragment, live.decoration.tableCells != nil, live.state == .layoutAvailable,
                contentStorage.offset(from: contentStorage.documentRange.location, to: live.rangeInElement.location) == line.location {
                 row = GridRow(location: line.location, fragment: live)
             }
@@ -87,7 +88,7 @@ extension MarkdownEditor {
         guard let session = cellSession, !isPlacingField else { return }
         isPlacingField = true
         defer { isPlacingField = false }
-        guard let fresh = gridRow(at: session.row), session.column < fresh.fragment.decoration.tableColumnWidths.count else { return }
+        guard let fresh = gridRow(at: session.row, forcingLayout: false), session.column < fresh.fragment.decoration.tableColumnWidths.count else { return }
         let f = fresh.fragment.decoration
         let padding = textView.textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
         let origin = textView.textContainerOrigin
@@ -195,15 +196,18 @@ extension MarkdownEditor {
     func openCellAtCaret() {
         guard isLive, cellSession == nil, !keepCaretOutOfCells else { return }
         let selection = textView.selectedRange()
-        guard selection.length == 0, let row = gridRow(at: selection.location) else { return }
-        let offset = selection.location - row.location
-        let cells = row.cells
-        var column = cells.starts.count - 1
-        for j in 0..<cells.starts.count where offset <= cells.ends[j] { column = j; break }
-        guard column >= 0 else { return }
-        let caret = min(max(0, offset - cells.starts[column]), cells.ends[column] - cells.starts[column])
+        // The tree says whether the caret is in a table at all; asking the layout happens after this selection
+        // change has finished (it can arrive mid-layout, and forcing layout then leaves parts of the page undrawn).
+        guard selection.length == 0, tableRange(containing: selection.location) != nil else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.cellSession == nil, self.textView.selectedRange().location == selection.location else { return }
+            guard let self, self.cellSession == nil, !self.keepCaretOutOfCells,
+                  self.textView.selectedRange() == selection, let row = self.gridRow(at: selection.location) else { return }
+            let offset = selection.location - row.location
+            let cells = row.cells
+            var column = cells.starts.count - 1
+            for j in 0..<cells.starts.count where offset <= cells.ends[j] { column = j; break }
+            guard column >= 0 else { return }
+            let caret = min(max(0, offset - cells.starts[column]), cells.ends[column] - cells.starts[column])
             self.beginCellEdit(row: row.location, column: column, caret: caret)
         }
     }
@@ -245,4 +249,28 @@ extension MarkdownEditor {
 
     /// Sends a key command (Tab, Return, an arrow) to the cell being edited (self-test).
     public func cellCommand(_ selector: Selector) { cellSession?.field.doCommand(by: selector) }
+}
+
+extension MarkdownEditor {
+    /// Moves the pointer onto the table column edge at `point` (self-test): the handle's frame, if one shows.
+    public func simulateTableHover(at point: NSPoint) -> NSRect? {
+        let edge = tableEdge(at: point)
+        textView.hoveredTableEdge = edge.map { ($0.key, $0.column) }
+        textView.hoveredTableLocation = edge?.location
+        updateEdgeHandle()
+        guard let handle = textView.edgeHandle, !handle.isHidden else { return nil }
+        return handle.frame
+    }
+
+    /// The layout fragment object of the line at `location` as laid out now, without laying anything out
+    /// (self-test: a new object means the line was laid out again).
+    public func layoutFragmentID(at location: Int) -> ObjectIdentifier? {
+        gridRow(at: location, forcingLayout: false).map { ObjectIdentifier($0.fragment) }
+    }
+
+    /// Where the laid-out viewport ends, as an offset (self-test).
+    public var viewportEnd: Int? {
+        guard let range = textView.textLayoutManager?.textViewportLayoutController.viewportRange else { return nil }
+        return contentStorage.offset(from: contentStorage.documentRange.location, to: range.endLocation)
+    }
 }

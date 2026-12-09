@@ -31,6 +31,8 @@ final class MilkweedAppDelegate: NSObject, NSApplicationDelegate {
         if let index = arguments.firstIndex(of: "--appearance"), index + 1 < arguments.count {
             NSApp.appearance = NSAppearance(named: arguments[index + 1] == "dark" ? .darkAqua : .aqua)
         }
+        // `--background`: never become the active app, so test runs don't take the keyboard from whoever is typing.
+        if arguments.contains("--background") { NSApp.setActivationPolicy(.prohibited) }
         if arguments.contains("--self-test") {
             Task { await SelfTest.run() }
             return
@@ -59,6 +61,16 @@ final class MilkweedAppDelegate: NSObject, NSApplicationDelegate {
         let (opened, _) = try await NSDocumentController.shared.openDocument(withContentsOf: source, display: true)
         if let caret, let editor = (opened as? MarkdownDocument)?.editor { editor.textView.setSelectedRange(NSRange(location: caret, length: 0)) }
         try await Task.sleep(for: .seconds(1.5))
+        if ProcessInfo.processInfo.environment["MILKWEED_SNAPSHOT_SCREEN"] != nil, let window = (opened as? MarkdownDocument)?.editor?.textView.window {
+            // What the screen shows (TextKit's own drawing of the viewport), not a fresh draw of the view.
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), out.path]
+            try capture.run()
+            capture.waitUntilExit()
+            print("SNAPSHOT_WRITTEN \(out.path)")
+            return
+        }
         guard let view = (opened as? MarkdownDocument)?.editor?.textView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.visibleRect) else { print("SNAPSHOT_FAILED no editor"); return }
         view.cacheDisplay(in: view.visibleRect, to: rep)

@@ -23,11 +23,19 @@ public final class MarkdownTextView: NSTextView {
 
     override public func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         super.textViewportLayoutControllerDidLayout(controller)
-        if editingCell != nil { editor?.repositionCellField() }
+        // After this layout pass, not inside it.
+        if editingCell != nil || hoveredTableEdge != nil {
+            DispatchQueue.main.async { [weak self] in
+                if self?.editingCell != nil { self?.editor?.repositionCellField() }
+                if self?.hoveredTableEdge != nil { self?.editor?.updateEdgeHandle() }
+            }
+        }
     }
     /// The table column edge under the pointer (Live): its table's key and the column after it.
     var hoveredTableEdge: (key: String, column: Int)?
     var hoveredTableLocation: Int?
+    /// The grab handle shown down a hovered table column edge.
+    var edgeHandle: NSView?
     private var pointerArea: NSTrackingArea?
 
     /// Pointer moves, for the table column handles.

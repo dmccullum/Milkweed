@@ -298,6 +298,12 @@ enum SelfTest {
             check("live: typing in a cell writes the document, with | escaped",
                   editor.string.contains("| `b.md` | Shorter\\| |"), editor.string)
             check("live: the table stays a grid while a cell is edited", editor.tableGridRowHeight(at: short) != nil)
+            // Editing must not leave the page undrawn below the table: the viewport still reaches the text after it.
+            editor.textView.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            let after = (editor.string as NSString).range(of: "After.").location
+            check("live: the page below a table is still laid out while a cell is edited", (editor.viewportEnd ?? 0) > after,
+                  "viewport ends at \(editor.viewportEnd ?? -1), text after the table at \(after)")
             editor.cellCommand(#selector(NSResponder.insertBacktab(_:)))
             check("live: Shift-Tab moves to the cell before", editor.editingCell?.text == "`b.md`" && editor.editingCell?.column == 0)
             editor.cellCommand(#selector(NSResponder.insertNewline(_:)))
@@ -324,6 +330,14 @@ enum SelfTest {
                 if let after { _ = editor.simulateTableDrag(at: after, by: nil) }
                 let reset = editor.tableEdgePoint(row: row, column: 1)
                 check("live: double-clicking a column edge resets it", editor.tableWidths.isEmpty && (reset.map { abs($0.x - before.x) <= 1 } ?? false))
+                // Hovering an edge shows the handle without laying the table out again (which took it off the screen).
+                if let reset {
+                    let fragment = editor.layoutFragmentID(at: row)
+                    let handle = editor.simulateTableHover(at: reset)
+                    check("live: hovering a column edge shows its handle", (handle?.height ?? 0) > 0, "\(String(describing: handle))")
+                    check("live: hovering a column edge leaves the table's layout alone", fragment != nil && editor.layoutFragmentID(at: row) == fragment)
+                    _ = editor.simulateTableHover(at: .zero)
+                }
             } else {
                 check("live: table column edge found", false)
             }

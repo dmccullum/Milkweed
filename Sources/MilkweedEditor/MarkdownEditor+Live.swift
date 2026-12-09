@@ -684,8 +684,51 @@ extension MarkdownEditor {
         guard let start = contentStorage.location(contentStorage.documentRange.location, offsetBy: range.location),
               let end = contentStorage.location(start, offsetBy: range.length),
               let textRange = NSTextRange(location: start, end: end) else { return }
+        // A hover changes only what the rows draw, not their size: leave the layout alone and redraw the views
+        // TextKit draws the rows' fragments into. Restyled rows are laid out again, and the viewport with them.
         textView.textLayoutManager?.invalidateRenderingAttributes(for: textRange)
         textView.textLayoutManager?.invalidateLayout(for: textRange)
+        // TextKit takes the invalidated fragments off the screen: lay the viewport out again so they come back.
+        textView.needsLayout = true
+        textView.needsDisplay = true
+    }
+
+    /// Shows the grab handle down the hovered column edge, through every row, as a view over the text: hovering
+    /// changes no layout, so it never takes the table's fragments off the screen.
+    func updateEdgeHandle() {
+        guard let hover = textView.hoveredTableEdge, let location = textView.hoveredTableLocation,
+              let table = tableRange(containing: location), let textLayout = textView.textLayoutManager,
+              let start = contentStorage.location(contentStorage.documentRange.location, offsetBy: table.location),
+              let end = contentStorage.location(start, offsetBy: table.length) else {
+            textView.edgeHandle?.isHidden = true
+            return
+        }
+        var x: CGFloat?, top = CGFloat.infinity, bottom = -CGFloat.infinity
+        let padding = textLayout.textContainer?.lineFragmentPadding ?? 0
+        textLayout.enumerateTextLayoutFragments(from: start, options: []) { fragment in
+            guard fragment.rangeInElement.location.compare(end) == .orderedAscending else { return false }
+            guard let live = fragment as? LiveLayoutFragment, live.state == .layoutAvailable, live.decoration.tableRow,
+                  live.decoration.tableKey == hover.key, hover.column < live.decoration.tableStarts.count else { return true }
+            let d = live.decoration
+            let frame = fragment.layoutFragmentFrame
+            let rowHeight = fragment.textLineFragments.filter { $0.characterRange.length > 0 }.map(\.typographicBounds.maxY).max() ?? frame.height
+            x = x ?? padding + d.textStart + d.tableEdge(hover.column)
+            top = min(top, frame.minY)
+            bottom = max(bottom, frame.minY + rowHeight)
+            return true
+        }
+        guard let x, bottom > top else { textView.edgeHandle?.isHidden = true; return }
+        let handle = textView.edgeHandle ?? {
+            let view = NSView()
+            view.wantsLayer = true
+            textView.addSubview(view)
+            textView.edgeHandle = view
+            return view
+        }()
+        handle.layer?.backgroundColor = EditorTheme.accent.withAlphaComponent(0.7).cgColor
+        let origin = textView.textContainerOrigin
+        handle.frame = CGRect(x: origin.x + x - 1, y: origin.y + top, width: 2, height: bottom - top)
+        handle.isHidden = false
     }
 
     /// The widths the table at `edge` has now, as fractions (each column but the last).
@@ -711,6 +754,8 @@ extension MarkdownEditor {
         let startX = textView.convert(event.locationInWindow, from: nil).x
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             moveTableEdge(edge, by: textView.convert(next.locationInWindow, from: nil).x - startX, from: start)
+            textView.layoutSubtreeIfNeeded()
+            updateEdgeHandle()
             NSCursor.resizeLeftRight.set()
             if next.type == .leftMouseUp { break }
         }
@@ -842,11 +887,9 @@ extension MarkdownTextView {
         if edge != nil { NSCursor.resizeLeftRight.set() }
         let hover = edge.map { (key: $0.key, column: $0.column) }
         guard hover?.key != hoveredTableEdge?.key || hover?.column != hoveredTableEdge?.column else { return }
-        let old = hoveredTableLocation
         hoveredTableEdge = hover
         hoveredTableLocation = edge?.location
-        if let old { editor.redrawTable(at: old, restyle: false) }
-        if let edge { editor.redrawTable(at: edge.location, restyle: false) }
+        editor.updateEdgeHandle()
     }
 
     override public func cursorUpdate(with event: NSEvent) {

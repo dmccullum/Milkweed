@@ -178,7 +178,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         theme = EditorTheme(mode: mode, size: fontSize, face: face)
         liveTheme = mode == .live ? LiveTheme(theme) : nil
         contentStorage = NSTextContentStorage()
-        let textLayoutManager = NSTextLayoutManager()
+        let textLayoutManager = HuggingLayoutManager()
         contentStorage.addTextLayoutManager(textLayoutManager)
         let container = TextKit2Container(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         // The column width is set by `centreColumn`, not derived from the view's width minus the insets: with an

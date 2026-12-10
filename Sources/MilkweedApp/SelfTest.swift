@@ -506,6 +506,28 @@ enum SelfTest {
             document.close()
         }
 
+        // Selection covers the text on each line, not the rest of the column or blank lines.
+        if let (document, editor) = try await openLive("Short\n\n- item\n\n---\n\nEnd\n", named: "live-select.md", in: folder),
+           let layout = editor.textView.textLayoutManager {
+            func highlight(_ range: NSTextRange) -> [CGRect] {
+                var rects: [CGRect] = []
+                layout.enumerateTextSegments(in: range, type: .selection, options: .rangeNotRequired) { _, rect, _, _ in
+                    if rect.width > 0 { rects.append(rect) }
+                    return true
+                }
+                return rects.sorted { $0.minY < $1.minY }
+            }
+            let all = highlight(layout.documentRange)
+            check("live: selection covers the text only", all.count == 4 && all.enumerated().allSatisfy { ($0 == 2) == ($1.width > 200) }, "\(all)")
+            if let start = layout.location(layout.documentRange.location, offsetBy: 6), let end = layout.location(start, offsetBy: 1),
+               let range = NSTextRange(location: start, end: end) {
+                let blank = highlight(range)
+                check("live: a selected blank line shows a sliver", blank.count == 1 && blank[0].width < 10, "\(blank)")
+            }
+            document.updateChangeCount(.changeCleared)
+            document.close()
+        }
+
         // A code block's Copy button, clicked, copies the code; also inside a numbered list item.
         for (sample, code) in [("Text\n\n```sh\nxattr -dr x ~/kit\n```\n", "xattr -dr x ~/kit"),
                                ("1. Export:\n\n   ```\n   node cli.mjs pptx\n   ```\n", "node cli.mjs pptx")] {

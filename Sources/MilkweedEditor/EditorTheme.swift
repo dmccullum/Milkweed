@@ -84,12 +84,18 @@ struct EditorTheme {
 
     // MARK: Colours
 
-    /// The app's AccentColor (Moss), for content: links and Source markers (DESIGN › Colour, F4). Falls back to
-    /// Moss when the asset catalog isn't there (`swift run`, tests).
-    nonisolated static let accent: NSColor = NSColor(named: "AccentColor") ?? NSColor(name: "MilkweedMoss") { appearance in
+    /// Moss, for content on the page: links and Source markers (DESIGN › Colour, F4). The app's AccentColor, which
+    /// the system fills with behind white text, is deeper, and deep in dark mode too: the system lightens
+    /// it, and white has to reach 4.5:1 on the result. Falls back to the same values when the asset catalog isn't there (`swift run`, tests).
+    nonisolated static let accent: NSColor = NSColor(named: "Moss") ?? NSColor(name: "MilkweedMoss") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(srgbRed: 0x8F / 255, green: 0xCC / 255, blue: 0x2C / 255, alpha: 1)
             : NSColor(srgbRed: 0x4C / 255, green: 0x7D / 255, blue: 0x0E / 255, alpha: 1)
+    }
+
+    /// What's drawn on `accent`: white on the deep Moss (4.9:1), the page's dark on the bright one (8.6:1).
+    nonisolated static let onAccent = NSColor(name: "MilkweedOnMoss") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0x1E / 255, alpha: 1) : .white
     }
 
     /// Source B markers: the accent, dimmed to 78 % (at least 3:1 on the page in both appearances); full strength

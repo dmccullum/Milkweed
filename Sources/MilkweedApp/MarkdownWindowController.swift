@@ -264,6 +264,8 @@ struct StatusOverlay: View {
                     message.action?.perform()
                     model.message = nil
                 }
+                // Its action is accent-coloured text, which needs the bright Moss in dark mode.
+                .accentColor(Color(nsColor: NSColor(named: "Moss") ?? .controlAccentColor))
                 .id(message.id)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }

@@ -736,7 +736,7 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
                     tick.lineWidth = 1.8
                     tick.lineCapStyle = .round
                     tick.lineJoinStyle = .round
-                    NSColor.white.setStroke()
+                    EditorTheme.onAccent.setStroke()
                     tick.stroke()
                 } else {
                     shape.lineWidth = 1.2

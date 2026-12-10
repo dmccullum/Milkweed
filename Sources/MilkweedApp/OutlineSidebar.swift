@@ -263,7 +263,7 @@ final class OutlineSidebarController: NSViewController, NSOutlineViewDataSource,
     }
 
     private static func makeCell(_ id: NSUserInterfaceItemIdentifier) -> NSTableCellView {
-        let cell = NSTableCellView()
+        let cell = id.rawValue == "header" ? NSTableCellView() : OutlineCellView()
         cell.identifier = id
         let label = NSTextField(labelWithString: "")
         label.lineBreakMode = .byTruncatingTail
@@ -325,5 +325,17 @@ final class OutlineRowView: NSTableRowView {
     override var isEmphasized: Bool {
         get { super.isEmphasized }
         set { super.isEmphasized = window?.isMainWindow ?? newValue }
+    }
+}
+
+/// Text in the label colour when the row isn't filled. The list would draw it (and `labelColor` itself) in the accent,
+/// which is too dark to read on the sidebar.
+final class OutlineCellView: NSTableCellView {
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { textField?.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : Self.text }
+    }
+
+    private static let text = NSColor(name: "MilkweedOutlineText") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.9) : NSColor(white: 0, alpha: 0.88)
     }
 }

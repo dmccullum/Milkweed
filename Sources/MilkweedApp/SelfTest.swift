@@ -192,6 +192,31 @@ enum SelfTest {
         check("outline: caret selects its section", controller.outline.selection == 1)
         editor.reveal(0)
         check("outline: reveal puts the caret at the heading", editor.textView.selectedRange().location == 0)
+        let list = controller.sidebar.outlineView
+        let model = [1, 2, 3, 2, 1, 3].map { OutlineModel.Row(level: $0, title: "") }
+        check("outline: sections nest by level", OutlineModel.parents(of: model) == [nil, 0, 1, 0, nil, 4])
+        check("outline: both headings have rows", list.numberOfRows == 3, "\(list.numberOfRows)")
+        let parent = controller.sidebar.nodes[0]
+        check("outline: a section has a triangle", list.isExpandable(parent) && list.isItemExpanded(parent)
+              && list.frameOfOutlineCell(atRow: 1).width > 0)
+        editor.textView.setSelectedRange(NSRange(location: (editor.string as NSString).range(of: "quote").location, length: 0))
+        check("outline: the caret's row is selected", list.selectedRow == 2, "\(list.selectedRow)")
+        list.collapseItem(parent)
+        check("outline: collapsing hides the rows inside and selects the section", list.numberOfRows == 2 && list.selectedRow == 1,
+              "\(list.numberOfRows) rows, \(list.selectedRow)")
+        list.expandItem(parent)
+        check("outline: expanding shows them again", list.numberOfRows == 3 && list.selectedRow == 2,
+              "\(list.numberOfRows) rows, \(list.selectedRow)")
+        // A real click in the middle of the row, through the window.
+        editor.textView.window?.makeFirstResponder(list)
+        click(list, NSPoint(x: list.rect(ofRow: 1).midX, y: list.rect(ofRow: 1).midY))
+        await waitUntil(.seconds(1)) { editor.textView.window?.firstResponder === editor.textView }
+        check("outline: a click puts the caret at the heading and the keyboard in the text",
+              editor.textView.selectedRange().location == 0 && editor.textView.window?.firstResponder === editor.textView,
+              "\(editor.textView.selectedRange())")
+        click(list, NSPoint(x: list.frameOfOutlineCell(atRow: 1).midX, y: list.rect(ofRow: 1).midY))
+        await waitUntil(.seconds(2)) { list.numberOfRows == 2 }
+        check("outline: a click on the triangle collapses", list.numberOfRows == 2, "\(list.numberOfRows)")
         document.toggleSidebar()
         await waitUntil(.seconds(2)) { !document.isSidebarShown }
         check("outline: Hide Sidebar hides it", !document.isSidebarShown)
@@ -1106,6 +1131,25 @@ enum SelfTest {
         guard let press = mouse(.leftMouseDown, start, in: editor), let content = editor.textView.window?.contentView else { return }
         let view = content.hitTest(content.superview?.convert(press.locationInWindow, from: nil) ?? press.locationInWindow)
         (view ?? editor.textView).mouseDown(with: press)
+    }
+
+    /// A press and release at a point of `view`, sent through its window.
+    private static func click(_ view: NSView, _ point: NSPoint) {
+        guard let window = view.window else { return }
+        let location = view.convert(point, to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
+        NSApp.discardEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp], before: nil)
+        NSApp.postEvent(up, atStart: false)
+        // The test app is never active, and a list ignores a click that would only bring its window forward.
+        guard let key = class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.isKeyWindow)) else { return }
+        let yes: @convention(block) (AnyObject) -> Bool = { _ in true }
+        let original = method_setImplementation(key, imp_implementationWithBlock(yes))
+        defer { method_setImplementation(key, original) }
+        window.sendEvent(down)
     }
 
     private static func endEvent() {

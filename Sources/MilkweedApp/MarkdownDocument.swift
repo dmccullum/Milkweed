@@ -178,6 +178,8 @@ final class MarkdownDocument: NSDocument {
         let controller = MarkdownWindowController(editor: editor, mode: mode)
         controller.onModeChange = { [weak self] mode in self?.setMode(mode) }
         addWindowController(controller)
+        // The Open panel from launch would otherwise stay behind the document it lost the race to.
+        for case let panel as NSOpenPanel in NSApp.windows where panel.isVisible { panel.cancel(nil) }
         editor.load(markdown.text, newline: markdown.lineEnding.newline)
         controller.window?.makeFirstResponder(editor.textView)
         defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in

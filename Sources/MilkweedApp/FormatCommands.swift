@@ -129,7 +129,7 @@ struct StylePopover: View {
     let textView: NSTextView
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach([FormatItem.title, .heading, .subheading, .body, .monospaced, .bulletedList, .numberedList, .checklist, .blockQuote],
                     id: \.title) { item in
                 Button { item.perform(on: textView) } label: {
@@ -138,11 +138,8 @@ struct StylePopover: View {
                         Spacer()
                         Text(item.shortcut.symbols).foregroundStyle(.secondary).monospacedDigit()
                     }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .buttonStyle(StyleRowButton())
             }
             Divider().padding(.vertical, 4)
             HStack(spacing: 6) {
@@ -163,6 +160,20 @@ struct StylePopover: View {
             Label(title, systemImage: symbol).labelStyle(.iconOnly).frame(maxWidth: .infinity)
         }
         .help("\(title) \(item.shortcut.symbols)")
+    }
+}
+
+/// A row of the popover: the whole row takes the click, and it's highlighted under the pointer, as in a menu.
+private struct StyleRowButton: ButtonStyle {
+    @State private var isHovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.primary.opacity(configuration.isPressed ? 0.16 : isHovered ? 0.08 : 0), in: .rect(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
     }
 }
 

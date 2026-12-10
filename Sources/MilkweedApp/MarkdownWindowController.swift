@@ -12,6 +12,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
 
     private let split = DocumentSplitViewController()
     private let sidebarItem: NSSplitViewItem
+    let sidebar: OutlineSidebarController
     private var modeGroup: NSToolbarItemGroup?
     private var mode: EditorMode
     /// The sidebar is shown on its own once, when the first parse finds two or more headings (DESIGN › Window).
@@ -20,11 +21,8 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
     init(editor: MarkdownEditor, mode: EditorMode) {
         self.editor = editor
         self.mode = mode
-        let sidebar = NSHostingController(rootView: OutlineSidebar(model: outline, reveal: { [weak editor] location in
-            guard let editor else { return }
-            editor.reveal(location)
-            editor.textView.window?.makeFirstResponder(editor.textView)
-        }))
+        sidebar = OutlineSidebarController(model: outline, reveal: { [weak editor] in editor?.reveal($0) },
+                                           focusText: { [weak editor] in editor?.textView.window?.makeFirstResponder(editor?.textView) })
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 180
         sidebarItem.maximumThickness = 340

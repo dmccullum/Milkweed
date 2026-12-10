@@ -60,6 +60,7 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         field.isVerticallyResizable = false
         field.isHorizontallyResizable = false
         field.focusRingType = .none
+        field.clipsToBounds = true
         field.string = original
         style()
     }
@@ -83,7 +84,7 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
     /// The cell's Markdown in the row's face, with bold, italic, code and links shown and their syntax dimmed.
     func style() {
         guard let theme = editor?.liveTheme, let storage = field.textStorage else { return }
-        let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
+        let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph]
         field.typingAttributes = base
         let text = storage.string
         let all = NSRange(location: 0, length: storage.length)

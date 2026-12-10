@@ -52,6 +52,8 @@ extension MarkdownEditor {
         let session = TableCellSession(editor: self, row: location, column: column, header: row.fragment.decoration.tableHeader, range: range)
         cellSession = session
         textView.editingCell = (location, column)
+        // Over the cell from the first frame: in place before it is added, and again once the row is sized for it.
+        position(session, in: row)
         textView.addSubview(session.field)
         placeCellField(session)
         textView.window?.makeFirstResponder(session.field)
@@ -80,7 +82,28 @@ extension MarkdownEditor {
         liveTheme.editingRow = (session.row, height)
         flushRestyle()
         if needed { redrawTable(at: session.row, restyle: true) }
-        repositionCellField()
+        // Lay the viewport out now, so the rows and the field change in the same frame.
+        textView.layoutSubtreeIfNeeded()
+        if let fresh = gridRow(at: session.row) { position(session, in: fresh) }
+    }
+
+    /// Puts the field over its cell in `row`.
+    private func position(_ session: TableCellSession, in row: GridRow) {
+        guard let frame = cellFrame(column: session.column, in: row) else { return }
+        let sized = CGRect(origin: frame.origin, size: CGSize(width: frame.width, height: session.height(for: frame.width)))
+        if session.field.frame != sized { session.field.frame = sized }
+    }
+
+    /// A cell's place in the text view's coordinates: its column's text edge and width, from the row's top.
+    private func cellFrame(column: Int, in row: GridRow) -> CGRect? {
+        let d = row.fragment.decoration
+        guard column < d.tableColumnWidths.count, column < d.tableStarts.count else { return nil }
+        let padding = textView.textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
+        let origin = textView.textContainerOrigin
+        let frame = row.fragment.layoutFragmentFrame
+        let top = frame.minY + (row.fragment.textLineFragments.first?.typographicBounds.minY ?? 0)
+        return CGRect(x: origin.x + padding + d.textStart + d.tableStarts[column], y: (origin.y + top).rounded(),
+                      width: d.tableColumnWidths[column], height: frame.height)
     }
 
     /// Keeps the field over its cell when the layout moves (text above restyled, the window resized).
@@ -88,15 +111,7 @@ extension MarkdownEditor {
         guard let session = cellSession, !isPlacingField else { return }
         isPlacingField = true
         defer { isPlacingField = false }
-        guard let fresh = gridRow(at: session.row, forcingLayout: false), session.column < fresh.fragment.decoration.tableColumnWidths.count else { return }
-        let f = fresh.fragment.decoration
-        let padding = textView.textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
-        let origin = textView.textContainerOrigin
-        let top = fresh.fragment.layoutFragmentFrame.minY + (fresh.fragment.textLineFragments.first?.typographicBounds.minY ?? 0)
-        let columnWidth = f.tableColumnWidths[session.column]
-        let frame = CGRect(x: origin.x + padding + f.textStart + f.tableStarts[session.column], y: origin.y + top,
-                           width: columnWidth, height: session.height(for: columnWidth))
-        if session.field.frame != frame { session.field.frame = frame }
+        if let fresh = gridRow(at: session.row, forcingLayout: false) { position(session, in: fresh) }
     }
 
     /// Ends the edit: removes the field, redraws the cell, and puts one undo step for the edit on the document.
@@ -225,10 +240,13 @@ extension MarkdownEditor {
         var column = 0
         for j in stride(from: 1, to: min(d.tableStarts.count, cells.starts.count), by: 1) where x >= d.tableEdge(j) { column = j }
         let row = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
-        guard beginCellEdit(row: row, column: column), let field = cellSession?.field else { return false }
+        // Where in the cell the click was, before opening it moves any rows.
+        guard let gridRow = gridRow(at: row), let cell = cellFrame(column: column, in: gridRow) else { return false }
+        let inCell = CGPoint(x: point.x - cell.minX, y: point.y - cell.minY)
+        guard beginCellEdit(row: row, column: column), let session = cellSession else { return false }
         // From the field's own layout. Not `characterIndexForInsertion(at:)`: AppKit answers that through the text
         // view under the point, the page's own, and asking it switches the page to TextKit 1.
-        field.setSelectedRange(NSRange(location: cellSession?.characterIndex(at: field.convert(point, from: textView)) ?? 0, length: 0))
+        session.field.setSelectedRange(NSRange(location: session.characterIndex(at: inCell), length: 0))
         return true
     }
 }
@@ -242,6 +260,11 @@ extension MarkdownEditor {
     /// The text of the cell being edited in place and its row and column, if any (self-test).
     public var editingCell: (text: String, row: Int, column: Int)? {
         cellSession.map { ($0.field.string, $0.row, $0.column) }
+    }
+
+    /// Where the cell's field is in the page and its caret (self-test).
+    public var cellField: (frame: NSRect, caret: Int)? {
+        cellSession.map { ($0.field.frame, $0.field.selectedRange().location) }
     }
 
     /// Types into the cell being edited, as the keyboard would (self-test).

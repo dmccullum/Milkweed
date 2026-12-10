@@ -300,6 +300,12 @@ enum SelfTest {
                 editor.textView.mouseDown(with: click)
                 check("live: a click opens a table cell", editor.editingCell?.row == short && editor.editingCell?.column == 1)
                 check("live: a click in a table cell keeps TextKit 2", editor.isTextKit2)
+                // In place at once: a field placed a frame later shows in the page's corner first.
+                let field = editor.cellField
+                check("live: a clicked cell's field is over the cell at once",
+                      field.map { abs($0.frame.minX - edge.x) < 40 && $0.frame.minY <= edge.y && $0.frame.maxY > edge.y } ?? false, "\(String(describing: field)) edge \(edge)")
+                check("live: the caret goes where the cell was clicked", field.map { $0.caret < (editor.editingCell?.text.utf16.count ?? 0) } ?? false,
+                      "\(String(describing: field)) in \(String(describing: editor.editingCell?.text))")
                 editor.cellCommand(#selector(NSResponder.insertNewline(_:)))
                 editor.textView.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
             } else {

@@ -226,9 +226,9 @@ extension MarkdownEditor {
         for j in stride(from: 1, to: min(d.tableStarts.count, cells.starts.count), by: 1) where x >= d.tableEdge(j) { column = j }
         let row = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
         guard beginCellEdit(row: row, column: column), let field = cellSession?.field else { return false }
-        let inField = field.convert(point, from: textView)
-        let index = field.characterIndexForInsertion(at: inField)
-        if index != NSNotFound { field.setSelectedRange(NSRange(location: min(index, (field.string as NSString).length), length: 0)) }
+        // From the field's own layout. Not `characterIndexForInsertion(at:)`: AppKit answers that through the text
+        // view under the point, the page's own, and asking it switches the page to TextKit 1.
+        field.setSelectedRange(NSRange(location: cellSession?.characterIndex(at: field.convert(point, from: textView)) ?? 0, length: 0))
         return true
     }
 }

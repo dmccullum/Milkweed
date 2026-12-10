@@ -132,6 +132,17 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         return max(one, lines + paragraph.lineSpacing).rounded(.up)
     }
 
+    /// The caret position nearest `point`, in the field's coordinates.
+    func characterIndex(at point: CGPoint) -> Int {
+        guard let layout = field.layoutManager, let container = field.textContainer else { return 0 }
+        layout.ensureLayout(for: container)
+        var fraction: CGFloat = 0
+        let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
+        let length = (field.string as NSString).length
+        guard index < length else { return length }
+        return fraction > 0.5 ? NSMaxRange((field.string as NSString).rangeOfComposedCharacterSequence(at: index)) : index
+    }
+
     // MARK: NSTextViewDelegate
 
     func undoManager(for view: NSTextView) -> UndoManager? { fieldUndo }

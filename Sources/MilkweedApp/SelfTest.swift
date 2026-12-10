@@ -291,6 +291,21 @@ enum SelfTest {
                   "\(tall ?? -1) vs \(one ?? -1)")
             check("live: the table grid leaves the text alone", editor.string == wide)
 
+            // A click in a cell (the mouse's own path) opens it and keeps the page on TextKit 2: on TextKit 1 no
+            // table, code fill or bullet draws.
+            if let edge = editor.tableEdgePoint(row: short, column: 1), let window = editor.textView.window,
+               let click = NSEvent.mouseEvent(with: .leftMouseDown, location: editor.textView.convert(NSPoint(x: edge.x + 24, y: edge.y), to: nil),
+                                              modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                editor.textView.mouseDown(with: click)
+                check("live: a click opens a table cell", editor.editingCell?.row == short && editor.editingCell?.column == 1)
+                check("live: a click in a table cell keeps TextKit 2", editor.isTextKit2)
+                editor.cellCommand(#selector(NSResponder.insertNewline(_:)))
+                editor.textView.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            } else {
+                check("live: a table cell can be clicked", false)
+            }
+
             // Cells are edited in place, over the grid.
             let opened = editor.editCell(row: short, column: 1)
             check("live: a table cell opens for editing in place", opened && editor.editingCell?.text == "Short")

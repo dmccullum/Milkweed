@@ -3,7 +3,16 @@ import MilkweedCore
 
 // HARD RULE: nothing in Milkweed asks a text view or text container for its TextKit 1 layout manager. Asking makes
 // AppKit replace the TextKit 2 stack with TextKit 1 for that view, silently. Use `textLayoutManager` and
-// `textContentStorage` only. `grep -rn 'layoutManager' Sources | grep -v textLayoutManager` must stay empty.
+// `textContentStorage` only. AppKit asks too (a click, sharing), so the page's view and container answer nil: the
+// getters are the only way into the switch. (A table cell's field has its own TextKit 1 stack, which is fine.)
+
+/// The page's text container: says it has no TextKit 1 layout manager, rather than switching the page to one.
+nonisolated final class TextKit2Container: NSTextContainer {
+    override var layoutManager: NSLayoutManager? {
+        get { nil }
+        set { super.layoutManager = newValue }
+    }
+}
 
 /// The plain text view: TextKit 2, plain text, the find bar, no substitutions that would rewrite what is typed.
 public final class MarkdownTextView: NSTextView {
@@ -36,6 +45,8 @@ public final class MarkdownTextView: NSTextView {
     var hoveredTableLocation: Int?
     /// The grab handle shown down a hovered table column edge.
     var edgeHandle: NSView?
+    /// No TextKit 1 layout manager, ever (see the rule at the top): asking `super` would switch the page to one.
+    override public var layoutManager: NSLayoutManager? { nil }
     private var pointerArea: NSTrackingArea?
 
     /// Pointer moves, for the table column handles.
@@ -170,7 +181,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         contentStorage = NSTextContentStorage()
         let textLayoutManager = NSTextLayoutManager()
         contentStorage.addTextLayoutManager(textLayoutManager)
-        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        let container = TextKit2Container(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         // The column width is set by `centreColumn`, not derived from the view's width minus the insets: with an
         // odd number of spare points that would alternate between two widths while resizing and flip line wraps.
         container.widthTracksTextView = false

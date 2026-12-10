@@ -37,14 +37,15 @@ final class MilkweedAppDelegate: NSObject, NSApplicationDelegate {
             Task { await SelfTest.run() }
             return
         }
-        // MILKWEED_SNAPSHOT="file.md|out.png[|caret offset]": opens the file, draws its window into a PNG and quits
+        // MILKWEED_SNAPSHOT="file.md|out.png[|caret offset, or a range as 10-40]": opens the file, draws its window into a PNG and quits
         // (for checking layout without capturing the screen). An environment variable, because AppKit would try
         // to open path arguments as documents.
         if let spec = ProcessInfo.processInfo.environment["MILKWEED_SNAPSHOT"]?.split(separator: "|").map(String.init), spec.count >= 2 {
             let source = URL(fileURLWithPath: spec[0]), out = URL(fileURLWithPath: spec[1])
-            let caret = spec.count > 2 ? Int(spec[2]) : nil
+            let ends = spec.count > 2 ? spec[2].split(separator: "-").compactMap { Int($0) } : []
+            let selection = ends.first.map { NSRange(location: $0, length: max(0, (ends.last ?? $0) - $0)) }
             Task {
-                do { try await Self.snapshot(source, to: out, caret: caret) } catch { print("SNAPSHOT_FAILED \(error)") }
+                do { try await Self.snapshot(source, to: out, selection: selection) } catch { print("SNAPSHOT_FAILED \(error)") }
                 exit(0)
             }
             return
@@ -57,9 +58,9 @@ final class MilkweedAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private static func snapshot(_ source: URL, to out: URL, caret: Int?) async throws {
+    private static func snapshot(_ source: URL, to out: URL, selection: NSRange?) async throws {
         let (opened, _) = try await NSDocumentController.shared.openDocument(withContentsOf: source, display: true)
-        if let caret, let editor = (opened as? MarkdownDocument)?.editor { editor.textView.setSelectedRange(NSRange(location: caret, length: 0)) }
+        if let selection, let editor = (opened as? MarkdownDocument)?.editor { editor.textView.setSelectedRange(selection) }
         try await Task.sleep(for: .seconds(1.5))
         if ProcessInfo.processInfo.environment["MILKWEED_SNAPSHOT_SCREEN"] != nil, let window = (opened as? MarkdownDocument)?.editor?.textView.window {
             // What the screen shows (TextKit's own drawing of the viewport), not a fresh draw of the view.
@@ -101,6 +102,7 @@ final class MilkweedAppState {
     private(set) var isEdited = false
     private(set) var mode: EditorMode?
     private(set) var isSidebarShown = false
+    private(set) var isEditingCell = false
     /// Bumped whenever Open Recent may have changed.
     private(set) var recentsToken = 0
 
@@ -119,10 +121,17 @@ final class MilkweedAppState {
         if (front?.isDocumentEdited ?? false) != isEdited { isEdited.toggle() }
         if front?.mode != mode { mode = front?.mode }
         if (front?.isSidebarShown ?? false) != isSidebarShown { isSidebarShown.toggle() }
+        cellEditChanged()
         // Open Recent changes when a document opens, closes or is saved somewhere new, not on every edit or
         // sidebar drag, so the menu isn't rebuilt for those.
         let urls = NSDocumentController.shared.recentDocumentURLs
         if urls != recentURLs { recentURLs = urls; recentsToken += 1 }
+    }
+
+    /// A table cell was opened or closed (turns Format ▸ Table on and off).
+    func cellEditChanged() {
+        let editing = document?.editor?.isEditingCell ?? false
+        if editing != isEditingCell { isEditingCell = editing }
     }
 
     private var recentURLs: [URL] = []

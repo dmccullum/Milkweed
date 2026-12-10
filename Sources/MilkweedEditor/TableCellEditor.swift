@@ -18,6 +18,14 @@ final class TableCellField: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if let session, let editor = session.editor {
+            let point = convert(event.locationInWindow, from: nil)
+            let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
+            // A press in the selection drags the text, and a double-click selects words: AppKit's own.
+            if event.clickCount == 1, modifiers.isEmpty, !NSLocationInRange(session.characterIndex(at: point), selectedRange()) {
+                return editor.trackCellDrag(from: event)
+            }
+        }
         isTrackingMouse = true
         super.mouseDown(with: event)
         isTrackingMouse = false
@@ -45,6 +53,41 @@ final class TableCellField: NSTextView {
            let session, session.protect(affectedRanges[0].rangeValue, replacement: strings[0]) { return false }
         return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
     }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let editor = session?.editor else { return super.menu(for: event) }
+        let page = editor.textView
+        // The page's context menu, with the table commands in place of the block styles.
+        let menu = NSMenu(title: "Text")
+        menu.autoenablesItems = false
+        let selected = selectedRange().length > 0
+        func add(_ title: String, _ action: Selector, to target: NSTextView, enabled: Bool = true) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = target
+            item.isEnabled = enabled
+        }
+        add("Cut", #selector(milkweedCellCut(_:)), to: self, enabled: selected)
+        add("Copy", #selector(milkweedCellCopy(_:)), to: self, enabled: selected)
+        add("Paste", #selector(milkweedCellPaste(_:)), to: self)
+        menu.addItem(.separator())
+        add("Link…", #selector(MarkdownTextView.milkweedLink(_:)), to: page)
+        add("Bold", MarkdownTextView.selector(for: InlineStyle.bold), to: page)
+        add("Italic", MarkdownTextView.selector(for: InlineStyle.italic), to: page)
+        menu.addItem(.separator())
+        for (title, commands) in [("Row", MarkdownEditor.rowCommands), ("Column", MarkdownEditor.columnCommands)] {
+            let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            item.submenu = editor.tableMenu(commands)
+        }
+        let delete = menu.addItem(withTitle: TableCommand.deleteTable.name, action: #selector(MarkdownTextView.milkweedTableCommand(_:)), keyEquivalent: "")
+        delete.target = page
+        delete.tag = TableCommand.deleteTable.rawValue
+        for item in menu.items { item.image = nil }
+        return menu
+    }
+
+    @objc func milkweedCellCut(_ sender: Any?) { cut(sender) }
+    @objc func milkweedCellCopy(_ sender: Any?) { copy(sender) }
+    @objc func milkweedCellPaste(_ sender: Any?) { paste(sender) }
 
     override func draw(_ dirtyRect: NSRect) {
         // Inline code's fill, as the grid draws it.

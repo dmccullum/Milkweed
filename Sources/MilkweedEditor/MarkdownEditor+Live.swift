@@ -20,7 +20,7 @@ extension MarkdownEditor {
 
     func snapSelection(from old: [NSValue], to new: [NSValue]) -> [NSValue] {
         guard isLive, !textView.isPerformingEdit else { return new }
-        return hiddenRuns.snap(from: old, to: new, command: textView.currentCommand, mouse: textView.isTrackingMouse)
+        return expandOverTables(hiddenRuns.snap(from: old, to: new, command: textView.currentCommand, mouse: textView.isTrackingMouse), from: old)
     }
 
     /// After a mode change or a load: the selection out of any hidden run.
@@ -187,13 +187,14 @@ extension MarkdownEditor {
     /// Applies a preset to the selected lines, or removes it (Format menu, Aa popover, shortcuts).
     public func applyBlockStyle(_ style: BlockStyle) {
         // A table cell holds one line of text with inline styles only.
-        guard cellSession == nil else { return NSSound.beep() }
+        guard cellSession == nil, cellBlock == nil else { return NSSound.beep() }
         guard let change = MarkdownFormatting.apply(style, selection: selection, in: text, tree: tree) else { return }
         perform(change, actionName: style.name)
     }
 
     /// Bold, Italic, Strikethrough or Code on the selection, or off.
     public func toggleInlineStyle(_ style: InlineStyle) {
+        if let cellBlock { return toggleInCells(style, block: cellBlock) }
         guard let tree else { return }
         let selection = selection
         if let change = MarkdownFormatting.toggle(style, selection: selection, in: text, tree: tree) {
@@ -470,7 +471,7 @@ extension MarkdownEditor {
         let columns = d.tableStarts.count
         let minimum = max(d.tableGap * 2, 40) / available
         let lastMinimum: CGFloat = 1.0 / 8
-        let gaps = d.tableGap * CGFloat(columns - 1) / available
+        let gaps = d.tableGap * CGFloat(columns) / available
         var widths = start
         let i = edge.column - 1
         var delta = max(dx / available, minimum - widths[i])
@@ -638,6 +639,7 @@ extension MarkdownEditor {
 
 extension MarkdownTextView {
     override public func doCommand(by selector: Selector) {
+        if editor?.cellBlockCommand(selector) == true { return }
         let saved = currentCommand
         currentCommand = selector
         super.doCommand(by: selector)
@@ -645,18 +647,22 @@ extension MarkdownTextView {
     }
 
     override public func insertText(_ string: Any, replacementRange: NSRange) {
+        if let editor, editor.cellBlock != nil, editor.replaceCells(), let field = editor.cellSession?.field {
+            field.insertText(string, replacementRange: field.selectedRange())
+            return
+        }
         let typed = string as? String ?? (string as? NSAttributedString)?.string
         if let editor, let typed, editor.liveType(typed, replacing: replacementRange) { return }
         super.insertText(string, replacementRange: replacementRange)
     }
 
     override public func deleteBackward(_ sender: Any?) {
-        if editor?.liveDeleteBackward() == true { return }
+        if editor?.clearCells() == true || editor?.liveDeleteBackward() == true { return }
         super.deleteBackward(sender)
     }
 
     override public func deleteForward(_ sender: Any?) {
-        if editor?.liveDeleteForward() == true { return }
+        if editor?.clearCells() == true || editor?.liveDeleteForward() == true { return }
         super.deleteForward(sender)
     }
 
@@ -702,7 +708,12 @@ extension MarkdownTextView {
                 return
             }
             if let edge = editor.tableEdge(at: point) { editor.dragTableEdge(edge, with: event); return }
-            if editor.editTableCell(at: point) { return }
+            if event.modifierFlags.contains(.shift) {
+                if editor.extendCellSelection(to: point) { return }
+            } else if editor.editTableCell(at: point) {
+                editor.trackCellDrag(from: event)
+                return
+            }
             if editor.toggleCheckbox(at: point) { return }
             if editor.copyCodeBlock(at: point) { return }
         }
@@ -748,6 +759,8 @@ extension MarkdownTextView {
         let styleItem = NSMenuItem(title: "Style", action: nil, keyEquivalent: "")
         styleItem.submenu = style
         menu.addItem(styleItem)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Insert Table", action: #selector(milkweedInsertTable(_:)), keyEquivalent: "")
         for item in menu.items { item.target = item.action == nil ? nil : self }
         for item in style.items { item.target = self }
         // macOS 26 gives Cut, Copy and Paste their symbols automatically.

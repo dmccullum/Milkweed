@@ -33,10 +33,11 @@ public final class MarkdownTextView: NSTextView {
     override public func textViewportLayoutControllerDidLayout(_ controller: NSTextViewportLayoutController) {
         super.textViewportLayoutControllerDidLayout(controller)
         // After this layout pass, not inside it.
-        if editingCell != nil || hoveredTableEdge != nil {
+        if editingCell != nil || hoveredTableEdge != nil || tableSelection?.isHidden == false || tableOutline?.isHidden == false || selectedRange().length > 0 {
             DispatchQueue.main.async { [weak self] in
                 if self?.editingCell != nil { self?.editor?.repositionCellField() }
                 if self?.hoveredTableEdge != nil { self?.editor?.updateEdgeHandle() }
+                self?.editor?.updateTableSelection()
             }
         }
     }
@@ -45,6 +46,10 @@ public final class MarkdownTextView: NSTextView {
     var hoveredTableLocation: Int?
     /// The grab handle shown down a hovered table column edge.
     var edgeHandle: NSView?
+    /// The tint behind selected table cells.
+    var tableSelection: TableSelectionView?
+    /// The outline around the cell being edited, or around selected cells.
+    var tableOutline: TableSelectionView?
     /// No TextKit 1 layout manager, ever (see the rule at the top): asking `super` would switch the page to one.
     override public var layoutManager: NSLayoutManager? { nil }
     private var pointerArea: NSTrackingArea?
@@ -126,7 +131,12 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     /// Called after a drag or reset changes `tableWidths`.
     public var onTableWidthsChange: (([String: [CGFloat]]) -> Void)?
     /// The table cell being edited in place, if any.
-    var cellSession: TableCellSession?
+    var cellSession: TableCellSession? { didSet { if (cellSession == nil) != (oldValue == nil) { onCellEditChange?() } } }
+    /// The handles beside the cell being edited: its column's, then its row's.
+    var tableHandles: [TableHandle] = []
+    /// The table cells selected together, if any.
+    var cellBlock: CellBlock?
+    var isSelectingCells = false
     /// Set while the caret is put beside a table on purpose, so it doesn't open a cell.
     var keepCaretOutOfCells = false
     var isPlacingField = false
@@ -139,6 +149,9 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     public var onOutlineChange: (([OutlineItem]) -> Void)?
     /// The caret's location after the selection changes.
     public var onSelectionChange: ((Int) -> Void)?
+    /// A table cell was opened for editing, or closed.
+    public var onCellEditChange: (() -> Void)?
+    public var isEditingCell: Bool { cellSession != nil }
 
     /// Files up to this many UTF-16 units are parsed and styled before the window shows (10,000 lines: ~40 ms).
     public static let syncParseLimit = 600_000
@@ -485,7 +498,9 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     public func textViewDidChangeSelection(_ notification: Notification) {
         let selection = textView.selectedRange()
         if selection.length > 0 || typingState?.caret != selection.location { typingState = nil }
+        if !isSelectingCells { cellBlock = nil }
         openCellAtCaret()
+        updateTableSelection()
         onSelectionChange?(textView.selectedRange().location)
     }
 

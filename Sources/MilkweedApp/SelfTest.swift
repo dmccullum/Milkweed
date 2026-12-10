@@ -297,6 +297,7 @@ enum SelfTest {
                let click = NSEvent.mouseEvent(with: .leftMouseDown, location: editor.textView.convert(NSPoint(x: edge.x + 24, y: edge.y), to: nil),
                                               modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                postMouse(.leftMouseUp, NSPoint(x: edge.x + 24, y: edge.y), in: editor)
                 editor.textView.mouseDown(with: click)
                 check("live: a click opens a table cell", editor.editingCell?.row == short && editor.editingCell?.column == 1)
                 check("live: a click in a table cell keeps TextKit 2", editor.isTextKit2)
@@ -345,6 +346,104 @@ enum SelfTest {
             check("live: Return ends the cell edit", editor.editingCell == nil)
             document.undoManager?.undo()
             check("live: one undo takes back a cell edit", editor.string == wide, editor.string)
+            document.updateChangeCount(.changeCleared)
+            document.close()
+        }
+
+        // The table tool: insert, rows, columns, Tab past the end, undo.
+        if let (document, editor) = try await openLive("Intro\n", named: "live-table-tool.md", in: folder) {
+            editor.textView.setSelectedRange(NSRange(location: 2, length: 0))
+            editor.insertTable()
+            let empty = "Intro\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n"
+            check("live: Insert Table adds one after the paragraph", editor.string == empty, editor.string.debugDescription)
+            check("live: Insert Table opens its first cell", editor.editingCell?.column == 0 && editor.editingCell?.row == 7)
+            check("live: a new table draws as a grid", editor.tableGridRowHeight(at: 7) != nil && editor.isTextKit2)
+            check("live: the cell being edited has row and column handles", editor.tableHandleFrames.count == 2, "\(editor.tableHandleFrames)")
+            for c in "Name" { editor.typeInCell(String(c)) }
+            check("live: typing in an empty cell keeps its spacing", editor.string.contains("\n| Name |  |  |\n"), editor.string.debugDescription)
+            editor.cellCommand(#selector(NSResponder.insertTab(_:)))
+            for c in "Size" { editor.typeInCell(String(c)) }
+            editor.editTable(.moveColumnLeft)
+            check("live: Move Column Left", editor.string.contains("| Size | Name |  |\n| --- | --- | --- |") && editor.editingCell?.text == "Size",
+                  editor.string.debugDescription)
+            let handles = editor.tableHandleFrames
+            if handles.count == 2, let second = editor.cellCenter(row: 7, column: 1) {
+                let p = NSPoint(x: handles[0].midX, y: handles[0].midY)
+                drag(from: p, to: [NSPoint(x: p.x + 20, y: p.y), NSPoint(x: second.x + 30, y: p.y)], in: editor)
+                check("live: dragging a column handle moves the column", editor.string.contains("| Name | Size |") && editor.tablePosition?.column == 1, editor.string.debugDescription)
+                editor.editTable(.moveColumnLeft)
+            }
+            editor.editTable(.addColumnAfter)
+            check("live: Add Column After", editor.string.contains("| Size |  | Name |  |") && editor.editingCell?.column == 1, editor.string.debugDescription)
+            editor.editTable(.deleteColumn)
+            editor.editTable(.addRowBelow)
+            check("live: Add Row Below opens the new row", editor.tablePosition?.row == 1 && editor.tablePosition?.rows == 4, "\(String(describing: editor.tablePosition))")
+            for _ in 0..<8 { editor.cellCommand(#selector(NSResponder.insertTab(_:))) }
+            check("live: Tab past the last cell adds a row", editor.tablePosition?.rows == 5 && editor.tablePosition?.row == 4 && editor.tablePosition?.column == 0,
+                  "\(String(describing: editor.tablePosition))")
+            editor.editTable(.deleteRow)
+            check("live: Delete Row", editor.tablePosition?.rows == 4 && editor.isEditingCell)
+            endEvent()
+            try await Task.sleep(for: .milliseconds(150))
+            editor.editTable(.deleteTable)
+            check("live: Delete Table", !editor.string.contains("|") && !editor.isEditingCell && editor.tableHandleFrames.isEmpty, editor.string.debugDescription)
+            endEvent()
+            try await Task.sleep(for: .milliseconds(150))
+            document.undoManager?.undo()
+            check("live: undo brings the table back", editor.string.contains("| Size | Name |"), editor.string.debugDescription)
+            check("live: the table tool keeps TextKit 2", editor.isTextKit2)
+            document.updateChangeCount(.changeCleared)
+            document.close()
+        }
+
+        // Dragging in a table: in one cell, across cells, out of the table, and from the text into it.
+        let dragged = "Above text\n\n| Alpha one | Beta two |\n| --- | --: |\n| Gamma | Delta |\n| Eps | Zeta |\n\nBelow text\n"
+        if let (document, editor) = try await openLive(dragged, named: "live-table-drag.md", in: folder) {
+            let text = dragged as NSString
+            let header = text.range(of: "| Alpha").location, body = text.range(of: "| Gamma").location, last = text.range(of: "| Eps").location
+            editor.textView.layoutSubtreeIfNeeded()
+            if let a = editor.cellStart(row: header, column: 0), let b = editor.cellCenter(row: header, column: 0),
+               let delta = editor.cellCenter(row: body, column: 1), let eps = editor.cellCenter(row: last, column: 0) {
+                for pass in ["a closed", "an open"] {
+                    drag(from: a, to: [b, NSPoint(x: b.x + 2, y: b.y)], in: editor)
+                    let selected = editor.cellSelectedText ?? ""
+                    check("live: dragging in \(pass) cell selects its text", selected.count > 2 && "Alpha one".hasPrefix(selected), selected)
+                    editor.cellCommand(#selector(NSResponder.moveRight(_:)))
+                }
+                drag(from: a, to: [b, delta], in: editor)
+                check("live: dragging across cells selects them", editor.textView.selectedRanges.map { text.substring(with: $0.rangeValue) } == ["Alpha one", "Beta two", "Gamma", "Delta"]
+                      && !editor.isEditingCell && editor.tableSelectionRects.count == 2, "\(editor.textView.selectedRanges) \(editor.tableSelectionRects)")
+                drag(from: a, to: [delta, b], in: editor)
+                check("live: dragging back selects in the cell again", editor.isEditingCell && editor.tableSelectionRects.isEmpty && !(editor.cellSelectedText ?? "").isEmpty)
+                editor.cellCommand(#selector(NSResponder.moveRight(_:)))
+                drag(from: a, to: [eps], in: editor)
+                NSPasteboard.general.clearContents()
+                editor.textView.copy(nil)
+                check("live: copying cells", NSPasteboard.general.string(forType: .string) == "Alpha one\nGamma\nEps", NSPasteboard.general.string(forType: .string) ?? "nothing")
+                endEvent()
+                try await Task.sleep(for: .milliseconds(150))
+                editor.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+                check("live: Delete empties the selected cells", editor.string.contains("|  | Beta two |\n| --- | --: |\n|  | Delta |\n|  | Zeta |"), editor.string.debugDescription)
+                endEvent()
+                try await Task.sleep(for: .milliseconds(150))
+                document.undoManager?.undo()
+                check("live: undo refills them", editor.string == dragged, editor.string.debugDescription)
+                let table = NSRange(location: header, length: text.range(of: "| Eps | Zeta |\n").location + 15 - header)
+                if let p = editor.cellStart(row: header, column: 0) { drag(from: p, to: [delta, NSPoint(x: delta.x, y: 4000)], in: editor) }
+                let out = editor.textView.selectedRange()
+                check("live: dragging out of a table selects all of it and the text after", out.location == header && NSMaxRange(out) == text.length, "\(out)")
+                editor.textView.setSelectedRange(NSRange(location: 3, length: 0))
+                editor.textView.isTrackingMouseForTest { editor.textView.setSelectedRange(NSRange(location: 3, length: body + 4 - 3)) }
+                let into = editor.textView.selectedRange()
+                check("live: dragging from the text into a table takes all of it", into.location == 3 && NSMaxRange(into) == NSMaxRange(table), "\(into) \(table)")
+                check("live: a whole table selected is left to TextKit's highlight", editor.tableSelectionRects.isEmpty, "\(editor.tableSelectionRects)")
+                drag(from: a, to: [delta], in: editor)
+                editor.textView.insertText("New", replacementRange: NSRange(location: NSNotFound, length: 0))
+                check("live: typing replaces the selected cells", editor.string.contains("| New |  |\n| --- | --: |\n|  |  |"), editor.string.debugDescription)
+                check("live: dragging in tables keeps TextKit 2", editor.isTextKit2)
+            } else {
+                check("live: the drag test's cells are found", false)
+            }
             document.updateChangeCount(.changeCleared)
             document.close()
         }
@@ -572,7 +671,7 @@ enum SelfTest {
                                               eventNumber: 0, clickCount: 1, pressure: 1) {
                 let menu = textView.menu(for: event)
                 let titles = menu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
-                check("live: context menu items", titles == ["Cut", "Copy", "Paste", "Link…", "Bold", "Italic", "Style"], "\(titles)")
+                check("live: context menu items", titles == ["Cut", "Copy", "Paste", "Link…", "Bold", "Italic", "Style", "Insert Table"], "\(titles)")
                 check("live: context menu has no images", menu?.items.allSatisfy { $0.image == nil } ?? false,
                       "\(menu?.items.filter { $0.image != nil }.map(\.title) ?? [])")
                 let style = menu?.items.first { $0.title == "Style" }?.submenu?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? []
@@ -586,7 +685,7 @@ enum SelfTest {
     private static func checkFormatMenu() {
         let format = NSApp.mainMenu?.items.first { $0.title == "Format" }?.submenu
         let items = format?.items.filter { !$0.isSeparatorItem } ?? []
-        let styles = items.map(\.title).filter { $0 != "Mark as Checked" }
+        let styles = items.map(\.title).filter { !["Mark as Checked", "Insert Table", "Table"].contains($0) }
         check("menu: Format lists every style", styles == FormatItem.allCases.map(\.title), "\(items.map(\.title))")
         check("menu: Format has Mark as Checked (⇧⌘U)", items.contains { $0.title == "Mark as Checked" && $0.keyEquivalent == "u" })
         let wrong = FormatItem.allCases.filter { item in
@@ -947,6 +1046,27 @@ enum SelfTest {
 
     /// Typing here doesn't come from a key event, so nothing ends the event's undo group (which is when NSDocument
     /// counts the change). An application-defined event stands in for the keystroke's end.
+    private static func mouse(_ type: NSEvent.EventType, _ point: NSPoint, in editor: MarkdownEditor) -> NSEvent? {
+        NSEvent.mouseEvent(with: type, location: editor.textView.convert(point, to: nil), modifierFlags: [],
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: editor.textView.window?.windowNumber ?? 0,
+                           context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+    }
+
+    private static func postMouse(_ type: NSEvent.EventType, _ point: NSPoint, in editor: MarkdownEditor) {
+        if let event = mouse(type, point, in: editor) { NSApp.postEvent(event, atStart: false) }
+    }
+
+    /// A press, drags and a release, sent to whichever view is under the press.
+    private static func drag(from start: NSPoint, to points: [NSPoint], in editor: MarkdownEditor) {
+        // Nothing left over from an earlier press.
+        NSApp.discardEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp], before: nil)
+        for point in points { postMouse(.leftMouseDragged, point, in: editor) }
+        postMouse(.leftMouseUp, points.last ?? start, in: editor)
+        guard let press = mouse(.leftMouseDown, start, in: editor), let content = editor.textView.window?.contentView else { return }
+        let view = content.hitTest(content.superview?.convert(press.locationInWindow, from: nil) ?? press.locationInWindow)
+        (view ?? editor.textView).mouseDown(with: press)
+    }
+
     private static func endEvent() {
         if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
                                           windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {

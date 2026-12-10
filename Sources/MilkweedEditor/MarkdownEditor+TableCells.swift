@@ -47,10 +47,14 @@ extension MarkdownEditor {
     func beginCellEdit(row location: Int, column: Int, caret: Int? = nil) -> Bool {
         if let cellSession { endCellEdit(cellSession, caretAfterTable: false) }
         guard let row = gridRow(at: location), column >= 0, column < row.cells.starts.count else { return false }
-        let range = NSRange(location: location + row.cells.starts[column], length: row.cells.ends[column] - row.cells.starts[column])
+        var range = NSRange(location: location + row.cells.starts[column], length: row.cells.ends[column] - row.cells.starts[column])
+        // An empty cell's text goes before the space that precedes its pipe.
+        if range.length == 0, range.location > location + 1, range.location < storage.length,
+           (range.location - 2..<range.location).allSatisfy({ storage.mutableString.character(at: $0) == 32 }) { range.location -= 1 }
         guard range.length >= 0, NSMaxRange(range) <= storage.length else { return false }
         let session = TableCellSession(editor: self, row: location, column: column, header: row.fragment.decoration.tableHeader, range: range)
         cellSession = session
+        cellBlock = nil
         textView.editingCell = (location, column)
         // Over the cell from the first frame: in place before it is added, and again once the row is sized for it.
         position(session, in: row)
@@ -92,10 +96,12 @@ extension MarkdownEditor {
         guard let frame = cellFrame(column: session.column, in: row) else { return }
         let sized = CGRect(origin: frame.origin, size: CGSize(width: frame.width, height: session.height(for: frame.width)))
         if session.field.frame != sized { session.field.frame = sized }
+        placeTableHandles()
+        updateTableSelection()
     }
 
     /// A cell's place in the text view's coordinates: its column's text edge and width, from the row's top.
-    private func cellFrame(column: Int, in row: GridRow) -> CGRect? {
+    func cellFrame(column: Int, in row: GridRow) -> CGRect? {
         let d = row.fragment.decoration
         guard column < d.tableColumnWidths.count, column < d.tableStarts.count else { return nil }
         let padding = textView.textLayoutManager?.textContainer?.lineFragmentPadding ?? 0
@@ -120,7 +126,9 @@ extension MarkdownEditor {
         session.finished = true
         let hadFocus = textView.window?.firstResponder === session.field
         session.field.removeFromSuperview()
+        hideTableHandles()
         if cellSession === session { cellSession = nil }
+        updateTableSelection()
         textView.editingCell = nil
         liveTheme?.editingRow = nil
         redrawTable(at: session.row, restyle: true)
@@ -182,6 +190,11 @@ extension MarkdownEditor {
         for row in rows { for j in 0..<row.cells.starts.count { cells.append((row.location, j)) } }
         let index = cells.firstIndex { $0.row == session.row && $0.column == session.column } ?? 0
         let target = index + step
+        // Tab in the last cell starts a new row.
+        if target == cells.count, step == 1, caretAtEnd == nil, var position = tablePosition {
+            position.column = 0
+            return editTable(.addRowBelow, at: position)
+        }
         endCellEdit(session, caretAfterTable: false)
         guard target >= 0, target < cells.count else {
             if let table = tableRange(containing: session.row) { placeCaretBeside(table, after: step > 0) }
@@ -229,21 +242,10 @@ extension MarkdownEditor {
 
     /// A click on a grid table cell: opens the cell with the caret where the click was.
     func editTableCell(at point: NSPoint) -> Bool {
-        guard isLive, let textLayout = textView.textLayoutManager else { return false }
-        let origin = textView.textContainerOrigin
-        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
-        guard let fragment = textLayout.textLayoutFragment(for: local) as? LiveLayoutFragment,
-              let cells = fragment.decoration.tableCells, !cells.starts.isEmpty else { return false }
-        let d = fragment.decoration
-        let padding = textLayout.textContainer?.lineFragmentPadding ?? 0
-        let x = point.x - (origin.x + padding + d.textStart)
-        var column = 0
-        for j in stride(from: 1, to: min(d.tableStarts.count, cells.starts.count), by: 1) where x >= d.tableEdge(j) { column = j }
-        let row = contentStorage.offset(from: contentStorage.documentRange.location, to: fragment.rangeInElement.location)
         // Where in the cell the click was, before opening it moves any rows.
-        guard let gridRow = gridRow(at: row), let cell = cellFrame(column: column, in: gridRow) else { return false }
-        let inCell = CGPoint(x: point.x - cell.minX, y: point.y - cell.minY)
-        guard beginCellEdit(row: row, column: column), let session = cellSession else { return false }
+        guard let cell = tableCell(at: point) else { return false }
+        let inCell = CGPoint(x: point.x - cell.frame.minX, y: point.y - cell.frame.minY)
+        guard beginCellEdit(row: cell.row, column: cell.column), let session = cellSession else { return false }
         // From the field's own layout. Not `characterIndexForInsertion(at:)`: AppKit answers that through the text
         // view under the point, the page's own, and asking it switches the page to TextKit 1.
         let caret = HiddenRuns(storage: session.field.textStorage!).restingPosition(session.characterIndex(at: inCell))

@@ -95,6 +95,22 @@ struct FormatCommands: Commands {
             group([.bold, .italic, .strikethrough, .code])
             Divider()
             group([.link])
+            Divider()
+            // Notes' shortcut.
+            Button("Insert Table") { app.document?.editor?.insertTable() }
+                .keyboardShortcut("t", modifiers: [.option, .command])
+                .disabled(app.document == nil)
+            Menu("Table") {
+                ForEach([[TableCommand.addRowAbove, .addRowBelow, .addColumnBefore, .addColumnAfter],
+                         [.moveRowUp, .moveRowDown, .moveColumnLeft, .moveColumnRight],
+                         [.deleteRow, .deleteColumn, .deleteTable]], id: \.self) { commands in
+                    ForEach(commands, id: \.self) { command in
+                        Button(command.name) { app.document?.editor?.editTable(command) }
+                    }
+                    Divider()
+                }
+            }
+            .disabled(!app.isEditingCell)
         }
     }
 

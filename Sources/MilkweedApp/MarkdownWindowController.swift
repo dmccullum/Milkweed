@@ -84,6 +84,7 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
                 MilkweedAppState.shared.refresh()
             }
         }
+        editor.onCellEditChange = { MilkweedAppState.shared.cellEditChanged() }
         editor.onSelectionChange = { [weak self] location in self?.outline.caretMoved(to: location) }
     }
 
@@ -143,6 +144,8 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
         stylesPopover = popover
     }
 
+    @objc func insertTable(_ sender: Any?) { editor.insertTable() }
+
     /// The tab bar's + button: a new untitled document in a tab of this window.
     override func newWindowForTab(_ sender: Any?) {
         guard let window,
@@ -157,12 +160,13 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
 
     private static let modeItem = NSToolbarItem.Identifier("mode")
     static let stylesItem = NSToolbarItem.Identifier("styles")
+    private static let tableItem = NSToolbarItem.Identifier("table")
     private var stylesPopover: NSPopover?
     private static let shareItem = NSToolbarItem.Identifier("share")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         // The sidebar toggle sits at the sidebar's trailing edge, as in Notes, Mail and Reminders on macOS 26.
-        [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.stylesItem, Self.modeItem, Self.shareItem]
+        [.flexibleSpace, .toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.stylesItem, Self.tableItem, Self.modeItem, Self.shareItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -188,6 +192,15 @@ final class MarkdownWindowController: NSWindowController, NSToolbarDelegate, NSS
             item.image = NSImage(systemSymbolName: "textformat", accessibilityDescription: "Styles")
             item.target = self
             item.action = #selector(showStyles(_:))
+            item.isBordered = true
+            return item
+        case Self.tableItem:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Table"
+            item.toolTip = "Insert Table ⌥⌘T"
+            item.image = NSImage(systemSymbolName: "tablecells", accessibilityDescription: "Insert Table")
+            item.target = self
+            item.action = #selector(insertTable(_:))
             item.isBordered = true
             return item
         case Self.shareItem:

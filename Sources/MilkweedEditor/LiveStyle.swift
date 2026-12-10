@@ -422,7 +422,8 @@ extension LiveStyler {
                 guard span.length > 0, span.end <= length else { return 0 }
                 return storage.attributedSubstring(from: span.nsRange).size().width
             }
-            var widths = [CGFloat](repeating: 0, count: columns)
+            // Wide enough to click and type in when empty.
+            var widths = [CGFloat](repeating: (theme.em * 4).rounded(), count: columns)
             for row in table.rows {
                 for (j, cell) in row.cells.enumerated() where j < columns { widths[j] = max(widths[j], width(cell.content)) }
             }
@@ -432,12 +433,12 @@ extension LiveStyler {
             if columns > 1, let set = theme.tableWidths[key], set.count == columns - 1 {
                 // Set by hand: the last column takes what's left, at least an eighth of the width.
                 for j in 0..<(columns - 1) { widths[j] = (set[j] * available).rounded() }
-                let used = widths[0..<(columns - 1)].reduce(0, +) + gap * CGFloat(columns - 1)
+                let used = widths[0..<(columns - 1)].reduce(0, +) + gap * CGFloat(columns)
                 widths[columns - 1] = max((available / 8).rounded(), available - used)
-            } else if columns > 1 {
+            } else {
                 // Every column wraps. A column that fits in an even share of the room keeps its natural width;
                 // the others share what's left in proportion to their widest cells.
-                var room = available - gap * CGFloat(columns - 1)
+                var room = available - gap * CGFloat(columns)
                 if widths.reduce(0, +) > room {
                     var open = Set(0..<columns)
                     var changed = true
@@ -450,9 +451,10 @@ extension LiveStyler {
                     for j in open where natural > 0 { widths[j] = max(40, (widths[j] * room / natural).rounded(.down)) }
                 }
             }
-            var starts = [CGFloat](repeating: 0, count: columns)
+            // Half a gap inside each border.
+            var starts = [CGFloat](repeating: gap / 2, count: columns)
             for j in 1..<max(1, columns) where columns > 1 { starts[j] = starts[j - 1] + widths[j - 1] + gap }
-            let tableWidth = theme.tableWidths[key] != nil ? available : min(available, starts[columns - 1] + widths[columns - 1])
+            let tableWidth = theme.tableWidths[key] != nil ? available : min(available, starts[columns - 1] + widths[columns - 1] + gap / 2)
 
             for row in table.rows {
                 let lineRange = row.line.nsRange
@@ -472,6 +474,7 @@ extension LiveStyler {
                         let string = NSMutableAttributedString(attributedString: cell.map { storage.attributedSubstring(from: $0.content.nsRange) }
                                                                ?? NSAttributedString())
                         let style = NSMutableParagraphStyle()
+                        // Left unless the file says otherwise.
                         switch j < table.alignments.count ? table.alignments[j] : .none {
                         case .right: style.alignment = .right
                         case .center: style.alignment = .center
@@ -680,8 +683,15 @@ nonisolated final class LiveLayoutFragment: NSTextLayoutFragment, @unchecked Sen
         // and the handle on the row's own lines.
         let rowHeight = d.tableRow ? (textLineFragments.filter { $0.characterRange.length > 0 }.map(\.typographicBounds.maxY).max() ?? height) : height
         if d.tableRow {
-            (d.tableHeader ? NSColor.tertiaryLabelColor : NSColor.separatorColor).setFill()
-            CGRect(x: point.x + columnX + d.textStart, y: point.y + rowHeight - 1, width: max(0, min(d.tableWidth, width - d.textStart)), height: 1).fill()
+            // The grid: lines between the cells and around the table, as in Notes.
+            NSColor.tertiaryLabelColor.setFill()
+            let left = point.x + columnX + d.textStart
+            let across = max(0, min(d.tableWidth, width - d.textStart))
+            if d.tableHeader { CGRect(x: left, y: point.y, width: across, height: 1).fill() }
+            CGRect(x: left, y: point.y + rowHeight - 1, width: across, height: 1).fill()
+            for x in [0] + (d.tableStarts.indices.dropFirst().map { d.tableEdge($0) }) + [across - 1] {
+                CGRect(x: left + x, y: point.y, width: 1, height: rowHeight).fill()
+            }
         }
         if d.tableCells == nil { drawInlineCodeFills(at: point) }
         if let cells = d.tableCells, let first = textLineFragments.first {

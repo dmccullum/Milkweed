@@ -106,9 +106,11 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
     }
 
     @Test func caretBetweenWords() {
-        #expect(inline(.bold, "a | b") == "a **|** b")
+        // Between words the style waits for the text typed next.
+        #expect(inline(.bold, "a | b") == nil)
         // At the inner end of a bold run, ⌘B steps outside it so typing continues plain.
         #expect(inline(.bold, "a **word|** b") == "a **word**| b")
+        #expect(inline(.bold, "a **word**| b") == "a **word|** b")
     }
 }
 
@@ -179,23 +181,77 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
         #expect(copy("x [a](u) y", 3..<4) == "[a](u)")
     }
 
-    @Test func conversions() {
-        func conv(_ text: String) -> Conversion? {
-            MarkdownFormatting.conversion(endingAt: (text as NSString).length, in: text as NSString, tree: DocumentTree(parsing: text))
+    @Test func returnSplitsAStyledRun() {
+        func nl(_ marked: String) -> String? {
+            run(marked) { s, t, tree in MarkdownFormatting.newline(at: s.location, in: t, tree: tree, newline: "\n") }
         }
-        #expect(conv("a **bold**")?.name == "Bold")
-        #expect(conv("a **bold**")?.spans == [TextSpan(2..<10)])
-        #expect(conv("a *it*")?.name == "Italic")
-        #expect(conv("# ")?.name == "Title")
-        #expect(conv("- ")?.name == "Bulleted List")
-        #expect(conv("- [ ] ")?.name == "Checklist")
-        #expect(conv("a **bold")?.name == nil)
+        #expect(nl("a **bo|ld** c") == "a **bo**\n**|ld** c")
+        #expect(nl("- **bold|**") == "- **bold**\n- |")
+    }
+
+    @Test func constructsDeleteWhole() {
+        #expect(protect("a ![](x.png) b", 5..<6, "") == "a  b")
+        #expect(protect("a [^1] b\n\n[^1]: n\n", 4..<5, "") == "a  b\n\n[^1]: n\n")
+        #expect(protect("a \\* b", 3..<4, "") == "a  b")
+    }
+}
+
+@Suite struct TypingTests {
+    /// Types `keys` at the `|` in `marked`, as Formatted mode does, with `style` turned on first.
+    private func type(_ keys: String, into marked: String = "|", style: [String]? = nil) -> String {
+        var text = marked
+        var caret = (text as NSString).range(of: "|").location
+        text = (text as NSString).replacingCharacters(in: NSRange(location: caret, length: 1), with: "")
+        var state = style.map { TypingState(caret: caret, kind: .start($0)) }
+        for key in keys {
+            let ns = text as NSString
+            if let (change, next) = MarkdownFormatting.typing(String(key), at: caret, state: state, in: ns, tree: DocumentTree(parsing: text)) {
+                text = change.applied(to: text)
+                caret = change.selection.location
+                state = next
+            } else {
+                text = ns.replacingCharacters(in: NSRange(location: caret, length: 0), with: String(key))
+                caret += String(key).utf16.count
+                state = nil
+            }
+        }
+        return (text as NSString).replacingCharacters(in: NSRange(location: caret, length: 0), with: "|")
+    }
+
+    @Test func typedMarkdownClosesItself() {
+        #expect(type("a **b") == "a **b|**")
+        #expect(type("a **bold") == "a **bold|**")
+        #expect(type("a **bold**") == "a **bold**|")
+        #expect(type("a **bold** c") == "a **bold** c|")
+        #expect(type("a **bold text") == "a **bold text|**")
+        #expect(type("a **bold text** and") == "a **bold text** and|")
+        #expect(type("*it* ~~x~~ `c d` e") == "*it* ~~x~~ `c d` e|")
+        #expect(type("***both***") == "***both***|")
+    }
+
+    @Test func literalCharactersStay() {
+        #expect(type("2 * 3 * 4") == "2 * 3 * 4|")
+        #expect(type("snake_case") == "snake_case|")
+        #expect(type("~5") == "~5|")
+        #expect(type("a**b") == "a**b|")
+    }
+
+    @Test func aStyleTurnedOnWaitsForText() {
+        #expect(type("hi", style: ["**"]) == "**hi|**")
+        #expect(type("hi", into: "a | b", style: ["**"]) == "a **hi|** b")
+        #expect(type("hi there", style: ["**", "*"]) == "***hi there|***")
+        #expect(type("x", style: ["`"]) == "`x|`")
+    }
+
+    @Test func blocks() {
+        #expect(type("```") == "```\n|\n```")
+        #expect(type("---", into: "Title\n|") == "Title\n\n---|")
     }
 }
 
 @Suite struct LivePresentationTests {
-    private func present(_ text: String, caret: Int? = nil) -> LivePresentation {
-        LivePresentation(tree: DocumentTree(parsing: text), text: text as NSString, range: TextSpan(location: 0, length: (text as NSString).length), caret: caret)
+    private func present(_ text: String) -> LivePresentation {
+        LivePresentation(tree: DocumentTree(parsing: text), text: text as NSString, range: TextSpan(location: 0, length: (text as NSString).length))
     }
 
     private func hidden(_ p: LivePresentation) -> [TextSpan] {
@@ -214,9 +270,9 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
     }
 
     @Test func prefixesConvertOnSpace() {
-        #expect(hidden(present("#", caret: 1)).isEmpty)
-        #expect(present("#", caret: 1).lines.first?.kind == .body)
-        #expect(hidden(present("# ", caret: 2)) == [TextSpan(0..<2)])
+        #expect(hidden(present("#")).isEmpty)
+        #expect(present("#").lines.first?.kind == .body)
+        #expect(hidden(present("# ")) == [TextSpan(0..<2)])
         #expect(present("# T").lines.first?.kind == .heading(level: 1))
         let list = present("- [x] a\n2. b")
         #expect(list.lines.map(\.marker) == [.task(checked: true), .number(2)])
@@ -228,19 +284,27 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
         #expect(p.lines.map(\.kind) == [.fence(opening: true), .code(top: false, bottom: false), .fence(opening: false)])
     }
 
-    @Test func outOfScopeStaysSource() {
-        let p = present("$x$ and [^1]\n\n[^1]: n\n")
-        #expect(hidden(p).isEmpty)
-        #expect(p.lines.last { $0.range.length > 1 }?.kind == .source(monospaced: false))
+    /// The text with every hidden character left out.
+    private func shown(_ text: String) -> String {
+        let out = NSMutableString(string: text)
+        var gone = Set<Int>()
+        for span in hidden(present(text)) { gone.formUnion(span.location..<span.end) }
+        for i in gone.sorted(by: >) { out.deleteCharacters(in: NSRange(location: i, length: 1)) }
+        return out as String
     }
 
-    @Test func aPrefixBeingTypedStaysUntilTheCaretLeaves() {
-        let text = "## Title" as NSString
-        let typing = LivePresentation(tree: DocumentTree(parsing: text as String), text: text, range: TextSpan(0..<8), caret: 8, typingLine: 0)
-        #expect(hidden(typing).isEmpty)
-        #expect(typing.lines.first?.kind == .body)
-        let left = LivePresentation(tree: DocumentTree(parsing: text as String), text: text, range: TextSpan(0..<8), caret: nil, typingLine: 0)
-        #expect(left.lines.first?.kind == .heading(level: 2))
+    @Test func noMarkupShows() {
+        #expect(shown("$x$ and [^1]\n\n[^1]: n\n") == "x and 1\n\n1 n\n")
+        #expect(shown("![Alt](a/b.png) ![](a/b.png)") == "Alt b.png")
+        #expect(shown("a <b>bold</b> c") == "a bold c")
+        #expect(shown("> # T\n> - a\n") == "T\na\n")
+        #expect(shown("[t](u) <https://a.b>") == "t https://a.b")
+        #expect(shown("\\*a\\*") == "*a*")
+        #expect(!shown("---\ntitle: x\n---\n\nText\n").contains("---"))
+        #expect(!shown("$$\nx^2\n$$\n").contains("$"))
+        #expect(!shown("```mermaid\ngraph\n```\n").contains("`"))
+        #expect(!shown("<div>\nhi\n</div>\n").contains("<"))
+        #expect(!shown("Title\n===\n").contains("="))
     }
 
     @Test func listIndentInCodeBlocksHides() {
@@ -275,14 +339,8 @@ private func inline(_ style: InlineStyle, _ marked: String) -> String? {
         #expect(p.runs.contains { $0.style == .code })
     }
 
-    @Test func revealedShowsMarkers() {
-        let text = "a **b**"
-        let p = LivePresentation(tree: DocumentTree(parsing: text), text: text as NSString, range: TextSpan(0..<7), revealed: [TextSpan(2..<7)])
-        #expect(hidden(p).isEmpty)
-    }
-
-    @Test func setextWaitsForTheCaret() {
-        #expect(present("Title\n-", caret: 7).lines.first?.kind == .body)
-        #expect(present("Title\n---\n", caret: 10).lines.first?.kind == .heading(level: 2))
+    @Test func setextWaitsForThreeCharacters() {
+        #expect(present("Title\n-").lines.first?.kind == .body)
+        #expect(present("Title\n---\n").lines.first?.kind == .heading(level: 2))
     }
 }

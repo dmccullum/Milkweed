@@ -73,8 +73,6 @@ public final class MarkdownTextView: NSTextView {
     }
     /// Set while the editor changes the text or selection itself: no snapping, no edit protection.
     var isPerformingEdit = false
-    /// A paste is in progress: its text isn't typing, so Live doesn't dim the syntax in it as just typed.
-    var isPasting = false
 
     override public func insertNewline(_ sender: Any?) {
         if let editor, editor.liveNewline() { return }
@@ -127,25 +125,13 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     }
     /// Called after a drag or reset changes `tableWidths`.
     public var onTableWidthsChange: (([String: [CGFloat]]) -> Void)?
-    /// Constructs shown as typed after ⌘Z undid their conversion (node or prefix-marker ranges).
-    var revealed = Set<TextSpan>()
     /// The table cell being edited in place, if any.
     var cellSession: TableCellSession?
     /// Set while the caret is put beside a table on purpose, so it doesn't open a cell.
     var keepCaretOutOfCells = false
     var isPlacingField = false
-    /// Syntax characters typed in Live that are still plain text (an unclosed `**`), dimmed until the caret leaves
-    /// their line.
-    var pending: [Int] = []
-    /// The start of the line whose prefix (`## `, `- `, `> `) the user is typing; its markers stay visible until
-    /// the caret leaves the line.
-    var typingPrefixLine: Int?
-    /// The line holding the caret, in Live: leaving it settles pending syntax and setext underlines.
-    var caretLine: NSRange?
-    /// The text the last keystroke inserted and where, for spotting a conversion.
-    var typed: (location: Int, text: String)?
-    /// The undo target of the latest conversion's “show as typed” step.
-    var conversionToken: NSObject?
+    /// What the next character typed belongs to, when the text alone doesn't say (a style turned on with ⌘B).
+    var typingState: TypingState?
 
     /// The document's undo manager, for the text view.
     public var undoManagerProvider: (() -> UndoManager?)?
@@ -251,9 +237,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         storage.setAttributedString(NSAttributedString(string: text, attributes: theme.base))
         storage.endEditing()
         textView.setSelectedRange(NSRange(location: 0, length: 0))
-        revealed.removeAll()
-        pending.removeAll()
-        caretLine = nil
+        typingState = nil
         stylingCompletedAt = nil
         if storage.length <= Self.syncParseLimit {
             tree = DocumentTree(parsing: text)
@@ -342,9 +326,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         self.face = newFace
         theme = EditorTheme(mode: newMode, size: newSize, face: newFace)
         liveTheme = newMode == .live ? LiveTheme(theme) : nil
-        revealed.removeAll()
-        pending.removeAll()
-        caretLine = nil
+        typingState = nil
         textView.typingAttributes = theme.base
         centreColumn(width: textView.frame.width)
         if tree != nil { styleAll() }
@@ -413,12 +395,9 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         if theme.mode == .live, let liveTheme {
             // A table's columns depend on every row, so styling any row styles the whole table.
             let range = Self.widenedToTables(range, tree: tree, length: storage.length, lineRange: lineRange)
-            let selection = textView.selectedRange()
-            let presentation = LivePresentation(tree: tree, text: storage.mutableString, range: TextSpan(range),
-                                                caret: selection.length == 0 ? selection.location : nil, revealed: revealed,
-                                                typingLine: typingPrefixLine)
+            let presentation = LivePresentation(tree: tree, text: storage.mutableString, range: TextSpan(range))
             storage.beginEditing()
-            LiveStyler.apply(presentation, to: storage, range: range, theme: liveTheme, pending: pending)
+            LiveStyler.apply(presentation, to: storage, range: range, theme: liveTheme)
             storage.endEditing()
             return
         }
@@ -481,7 +460,6 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         if let cursor = styleCursor, editedRange.location < cursor {
             styleCursor = max(editedRange.location, cursor + delta)
         }
-        shiftLiveState(editedRange: editedRange, delta: delta)
         // The first parse of a large file is still running; it starts again when it finds the text changed.
         guard tree != nil else { return }
         let result = tree!.reparse(textStorage.mutableString, editedRange: TextSpan(editedRange), changeInLength: delta)
@@ -501,13 +479,12 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     public func undoManager(for view: NSTextView) -> UndoManager? { undoManagerProvider?() }
 
     public func textDidChange(_ notification: Notification) {
-        notePendingSyntax()
         flushRestyle()
-        noteConversion()
     }
 
     public func textViewDidChangeSelection(_ notification: Notification) {
-        caretMoved()
+        let selection = textView.selectedRange()
+        if selection.length > 0 || typingState?.caret != selection.location { typingState = nil }
         openCellAtCaret()
         onSelectionChange?(textView.selectedRange().location)
     }

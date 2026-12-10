@@ -38,10 +38,10 @@ extension DocumentTree {
 }
 
 extension NodeKind {
-    /// Inline constructs Live writes and hides the markers of: emphasis, strong, strikethrough, code, links.
+    /// Inline constructs Live writes and hides the markers of: emphasis, strong, strikethrough, code, math, links, images.
     var isInlineMarkup: Bool {
         switch self {
-        case .emphasis, .strong, .strikethrough, .code, .link, .autolink: true
+        case .emphasis, .strong, .strikethrough, .code, .link, .autolink, .image, .math: true
         default: false
         }
     }

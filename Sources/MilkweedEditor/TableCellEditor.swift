@@ -1,14 +1,57 @@
 import AppKit
 import MilkweedCore
 
-/// The text field that edits one table cell in place, over the grid. It shows the cell's Markdown with its
-/// formatting applied and the syntax dimmed, and writes every change straight into the document.
+/// The text field that edits one table cell in place, over the grid. It looks like the cell it covers, with the
+/// Markdown's markers hidden, and writes every change straight into the document.
 final class TableCellField: NSTextView {
     weak var session: TableCellSession?
+    /// The key command being performed, and whether the mouse is down: how the selection is changing.
+    var currentCommand: Selector?
+    var isTrackingMouse = false
 
     override func doCommand(by selector: Selector) {
         if let session, session.handle(selector) { return }
+        let saved = currentCommand
+        currentCommand = selector
         super.doCommand(by: selector)
+        currentCommand = saved
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isTrackingMouse = true
+        super.mouseDown(with: event)
+        isTrackingMouse = false
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let typed = string as? String ?? (string as? NSAttributedString)?.string
+        if let session, let typed, session.type(typed, replacing: replacementRange) { return }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        session?.skipHidden(forward: false)
+        super.deleteBackward(sender)
+    }
+
+    override func deleteForward(_ sender: Any?) {
+        session?.skipHidden(forward: true)
+        super.deleteForward(sender)
+    }
+
+    override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        let replaying = undoManager?.isUndoing == true || undoManager?.isRedoing == true
+        if !replaying, !hasMarkedText(), affectedRanges.count == 1, let strings = replacementStrings, strings.count == 1,
+           let session, session.protect(affectedRanges[0].rangeValue, replacement: strings[0]) { return false }
+        return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Inline code's fill, as the grid draws it.
+        if let textStorage, let layoutManager, let textContainer {
+            TableCellText.drawCodeFills(in: textStorage, manager: layoutManager, container: textContainer, at: textContainerOrigin)
+        }
+        super.draw(dirtyRect)
     }
 
     override func resignFirstResponder() -> Bool {
@@ -31,6 +74,10 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
     private let original: String
     private let fieldUndo = UndoManager()
     private var rewriting = false
+    /// Set while the session changes the field itself: no snapping, no edit protection.
+    private var isPerforming = false
+    /// The style to type next, as the page's (`MarkdownEditor.typingState`), in the document's positions.
+    private var typingState: TypingState?
     /// Set once the edit has ended (the field may resign after that).
     var finished = false
 
@@ -81,46 +128,36 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         return style
     }
 
-    /// The cell's Markdown in the row's face, with bold, italic, code and links shown and their syntax dimmed.
+    /// Gives the field the look the grid gives the cell: the styled text its row was last drawn with.
     func style() {
-        guard let theme = editor?.liveTheme, let storage = field.textStorage else { return }
+        guard let editor, let storage = field.textStorage, !field.hasMarkedText() else { return }
         let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: paragraph]
-        field.typingAttributes = base
-        let text = storage.string
         let all = NSRange(location: 0, length: storage.length)
         let selection = field.selectedRanges
-        storage.beginEditing()
-        storage.setAttributes(base, range: all)
-        if !text.isEmpty {
-            let tree = DocumentTree(parsing: text)
-            var bold = Set<Int>(), italic = Set<Int>()
-            for run in tree.styleRuns() {
-                let r = NSIntersectionRange(run.range.nsRange, all)
-                guard r.length > 0 else { continue }
-                switch run.role {
-                case .strong: bold.formUnion(r.location..<NSMaxRange(r))
-                case .emphasis: italic.formUnion(r.location..<NSMaxRange(r))
-                case .code:
-                    storage.addAttribute(.font, value: theme.inlineMono, range: r)
-                    storage.addAttribute(.backgroundColor, value: EditorTheme.codeFill, range: r)
-                case .link, .image, .footnote: storage.addAttribute(.foregroundColor, value: EditorTheme.accent, range: r)
-                case .strikethrough: storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: r)
-                default: break
+        performing {
+            storage.beginEditing()
+            storage.setAttributes(base, range: all)
+            if row < editor.storage.length,
+               let decoration = editor.storage.attribute(.milkweedDecoration, at: row, effectiveRange: nil) as? LiveDecoration,
+               let cells = decoration.value.tableCells, column < cells.strings.count {
+                let styled = cells.strings[column]
+                // The grid leaves off spaces typed at the cell's ends.
+                let offset = row + cells.starts[column] - range.location
+                if offset >= 0, offset + styled.length <= storage.length {
+                    styled.enumerateAttributes(in: NSRange(location: 0, length: styled.length)) { attributes, r, _ in
+                        storage.setAttributes(attributes, range: NSRange(location: r.location + offset, length: r.length))
+                    }
+                    // One paragraph has one style; the trailing spaces take it too.
+                    if styled.length > 0, let style = styled.attribute(.paragraphStyle, at: 0, effectiveRange: nil) {
+                        storage.addAttribute(.paragraphStyle, value: style, range: all)
+                    }
                 }
             }
-            for i in bold.union(italic) where i < storage.length {
-                guard let current = storage.attribute(.font, at: i, effectiveRange: nil) as? NSFont, current.pointSize >= 1,
-                      !current.isFixedPitch else { continue }
-                storage.addAttribute(.font, value: theme.font(current, bold: bold.contains(i) || header, italic: italic.contains(i)),
-                                     range: NSRange(location: i, length: 1))
-            }
-            for run in tree.styleRuns() { guard case .marker = run.role else { continue }
-                let r = NSIntersectionRange(run.range.nsRange, all)
-                if r.length > 0 { storage.addAttribute(.foregroundColor, value: EditorTheme.marker, range: r) }
-            }
+            storage.endEditing()
+            field.selectedRanges = selection
         }
-        storage.endEditing()
-        field.selectedRanges = selection
+        field.typingAttributes = base
+        field.needsDisplay = true
     }
 
     /// The field's height for `width`, at least one line.
@@ -144,13 +181,91 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         return fraction > 0.5 ? NSMaxRange((field.string as NSString).rangeOfComposedCharacterSequence(at: index)) : index
     }
 
+    // MARK: Editing
+
+    private var hidden: HiddenRuns { HiddenRuns(storage: field.textStorage!) }
+
+    private func performing(_ body: () -> Void) {
+        let saved = isPerforming
+        isPerforming = true
+        body()
+        isPerforming = saved
+    }
+
+    func documentSpan(_ r: NSRange) -> TextSpan { TextSpan(location: range.location + r.location, length: r.length) }
+
+    /// Makes a change given in the document's positions; false when it reaches outside the cell.
+    @discardableResult
+    func perform(_ change: TextChange) -> Bool {
+        guard change.range.location >= range.location, change.range.end <= NSMaxRange(range) else { return false }
+        let local = NSRange(location: change.range.location - range.location, length: change.range.length)
+        performing {
+            if !change.isSelectionOnly, field.shouldChangeText(in: local, replacementString: change.replacement) {
+                field.textStorage?.replaceCharacters(in: local, with: change.replacement)
+                field.didChangeText()
+            }
+            let length = (field.string as NSString).length
+            let start = min(length, max(0, change.selection.location - range.location))
+            field.setSelectedRange(NSRange(location: start, length: min(length - start, change.selection.length)))
+        }
+        return true
+    }
+
+    /// A keystroke, when it types something other than the characters themselves, as on the page.
+    func type(_ string: String, replacing replaced: NSRange) -> Bool {
+        let selection = field.selectedRange()
+        guard let editor, let tree = editor.tree, !rewriting, !isPerforming, !field.hasMarkedText(), selection.length == 0,
+              replaced.location == NSNotFound || replaced == selection else { return false }
+        let state = typingState ?? editor.typingState
+        guard let (change, next) = MarkdownFormatting.typing(string, at: range.location + selection.location, state: state,
+                                                             in: editor.storage.mutableString, tree: tree),
+              !change.replacement.contains("|"), !change.replacement.contains("\n"), perform(change) else { return false }
+        editor.typingState = nil
+        typingState = next
+        return true
+    }
+
+    /// Puts the caret past the hidden markers beside it, so Delete takes a character that shows.
+    func skipHidden(forward: Bool) {
+        let selection = field.selectedRange()
+        guard selection.length == 0 else { return }
+        let slot = hidden.slot(selection.location)
+        let target = forward ? slot.end : slot.start
+        // Nothing beyond them: leave the caret, with nothing to delete.
+        guard target != selection.location else { return }
+        performing { field.setSelectedRange(NSRange(location: target, length: 0)) }
+    }
+
+    /// Makes another edit in place of one that would cut a construct. True when it did.
+    func protect(_ r: NSRange, replacement: String) -> Bool {
+        guard let editor, let tree = editor.tree, !isPerforming, !rewriting else { return false }
+        let start = hidden.outside(r.location, left: true), end = max(start, hidden.outside(NSMaxRange(r), left: false))
+        let edit = MarkdownFormatting.protectedEdit(range: documentSpan(NSRange(location: start, length: end - start)), replacement: replacement,
+                                                    in: editor.storage.mutableString, tree: tree)
+        guard edit.range.nsRange != documentSpan(r).nsRange || edit.replacement != replacement,
+              !replacement.contains(where: { $0 == "|" || $0.isNewline }) else { return false }
+        return perform(TextChange(range: edit.range, replacement: edit.replacement,
+                                  selection: TextSpan(location: edit.range.location + replacement.utf16.count, length: 0)))
+    }
+
     // MARK: NSTextViewDelegate
+
+    func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRanges old: [NSValue], toCharacterRanges new: [NSValue]) -> [NSValue] {
+        guard !isPerforming else { return new }
+        return hidden.snap(from: old, to: new, command: field.currentCommand, mouse: field.isTrackingMouse)
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        let caret = range.location + field.selectedRange().location
+        if typingState?.caret != caret { typingState = nil }
+        if let editor, editor.typingState?.caret != caret { editor.typingState = nil }
+    }
 
     func undoManager(for view: NSTextView) -> UndoManager? { fieldUndo }
 
     /// A typed `|` would end the cell and a line break the row: write them as `\|` and a space.
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        guard !rewriting, let replacement = replacementString, replacement.contains(where: { $0 == "|" || $0.isNewline }) else { return true }
+        guard !rewriting, !isPerforming, let replacement = replacementString, replacement.contains(where: { $0 == "|" || $0.isNewline }) else { return true }
         var safe = ""
         var previous: Character?
         for c in replacement {
@@ -168,6 +283,7 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         let text = field.string
         editor.writeCell(self, text: text)
         range.length = (text as NSString).length
+        editor.flushRestyle()
         style()
         editor.placeCellField(self)
     }
@@ -186,9 +302,9 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
             editor.moveCellEdit(from: self, by: -1)
         case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)):
             editor.endCellEdit(self, caretAfterTable: true)
-        case #selector(NSResponder.moveLeft(_:)) where selection.length == 0 && selection.location == 0:
+        case #selector(NSResponder.moveLeft(_:)) where selection.length == 0 && hidden.slot(selection.location).start == 0:
             editor.moveCellEdit(from: self, by: -1, caretAtEnd: true)
-        case #selector(NSResponder.moveRight(_:)) where selection.length == 0 && selection.location == length:
+        case #selector(NSResponder.moveRight(_:)) where selection.length == 0 && hidden.slot(selection.location).end == length:
             editor.moveCellEdit(from: self, by: 1, caretAtEnd: false)
         case #selector(NSResponder.moveUp(_:)) where onEdgeLine(first: true):
             editor.moveCellEditVertically(from: self, down: false)

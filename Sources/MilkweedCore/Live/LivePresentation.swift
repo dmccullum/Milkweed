@@ -6,18 +6,16 @@ import Foundation
 /// It never changes the text. The editor turns it into text-storage attributes; hidden markers stay in the
 /// storage (and the file) and are only drawn at zero width.
 ///
-/// Rules (docs/DESIGN.md › Modes, Live):
-/// - Closed inline constructs (`**b**`, `*i*`, `~~s~~`, `` `c` ``, `[t](u)`, `<u>`) hide their markers. Unclosed ones
-///   are plain text, which is what the parse says they are.
-/// - Line prefixes (`# `, `- `, `1. `, `> `, `- [ ] `) hide once they end in a space or tab, have text after them,
-///   or the caret is on another line; a prefix being typed (`typingLine`) stays visible until the caret leaves.
-/// - A setext underline converts when the caret is off its line (typing `-` under a paragraph is usually a list).
-/// - Fenced code hides its fence lines; Mermaid and math blocks, front matter, HTML, footnotes, math and link
-///   definitions stay as dimmed source (later milestones render them).
+/// It depends on the text alone, never on the caret or the selection, so nothing changes as the caret moves and no
+/// Markdown syntax shows at any point. Rules (docs/DESIGN.md › Modes):
+/// - Inline constructs (`**b**`, `*i*`, `~~s~~`, `` `c` ``, `[t](u)`, `![alt](src)`, `[^1]`, `$x$`, `<b>`) hide their
+///   markers. Unclosed ones are plain text, which is what the parse says they are.
+/// - Line prefixes (`# `, `- `, `1. `, `> `, `- [ ] `) hide. One with nothing after it yet (`#`, `-`) is plain text
+///   until its space is typed.
+/// - A setext underline hides once it is three characters long (typing `-` under a paragraph is usually a list).
+/// - Code, Mermaid, math and front matter draw as code blocks with their fence lines hidden; HTML shows its text.
 /// - A GFM table hides its pipes, the spaces beside them and its delimiter row; each row is a line whose cells the
 ///   editor lines up in columns (`LiveTable`).
-/// - `revealed` lists constructs (node ranges, or prefix-marker ranges) the user asked to see as typed (⌘Z right
-///   after a conversion); their markers show dimmed and they get no style.
 public struct LivePresentation: Sendable, Equatable {
     /// Which side of a hidden run the caret prefers, and how the run is stepped over.
     public enum Edge: Int, Sendable {
@@ -31,10 +29,6 @@ public struct LivePresentation: Sendable, Equatable {
 
     public enum Style: Sendable, Hashable {
         case hidden(Edge)
-        /// Syntax that stays visible, dimmed: an unconverted prefix, a revealed construct.
-        case dimmed
-        /// A construct Live doesn't render yet, shown as readable source.
-        case source(monospaced: Bool)
         case strong
         case emphasis
         case strikethrough
@@ -42,6 +36,12 @@ public struct LivePresentation: Sendable, Equatable {
         /// The text of a code block.
         case codeBlock
         case link(url: String)
+        /// An image's alt text (or file name), a link definition: text that stands for something else.
+        case quiet
+        /// A footnote's number, raised.
+        case footnote
+        /// Inline math, as code without its fill.
+        case math
     }
 
     public struct Run: Sendable, Hashable {
@@ -62,7 +62,6 @@ public struct LivePresentation: Sendable, Equatable {
         case fence(opening: Bool)
         /// A line of a code block; `top` / `bottom` when no hidden fence line rounds that end.
         case code(top: Bool, bottom: Bool)
-        case source(monospaced: Bool)
         /// A thematic break, drawn as a rule.
         case rule
         /// A hidden setext underline or table delimiter row.
@@ -119,13 +118,9 @@ public struct LivePresentation: Sendable, Equatable {
     public var runs: [Run]
     public var lines: [Line]
 
-    /// The presentation of the lines that `range` touches. `caret` is the insertion point when the selection is
-    /// empty.
-    /// `typingLine` is the start of a line whose prefix the user is typing: its markers stay visible while the
-    /// caret is on it, so `#` can become `##`, and convert when the caret leaves.
-    public init(tree: DocumentTree, text: NSString, range: TextSpan, caret: Int? = nil, revealed: Set<TextSpan> = [],
-                typingLine: Int? = nil) {
-        var builder = LiveBuilder(text: text, caret: caret, revealed: revealed, typingLine: typingLine)
+    /// The presentation of the lines that `range` touches.
+    public init(tree: DocumentTree, text: NSString, range: TextSpan) {
+        var builder = LiveBuilder(text: text)
         for node in tree.nodes(touching: range) { builder.block(node, LiveBuilder.Context()) }
         runs = builder.runs
         lines = builder.lines(in: range)
@@ -151,18 +146,12 @@ private struct LiveBuilder {
 
     let text: NSString
     let length: Int
-    let caret: Int?
-    let revealed: Set<TextSpan>
-    let typingLine: Int?
     var runs: [LivePresentation.Run] = []
     var info: [Int: LineInfo] = [:]
 
-    init(text: NSString, caret: Int?, revealed: Set<TextSpan>, typingLine: Int?) {
+    init(text: NSString) {
         self.text = text
         length = text.length
-        self.caret = caret
-        self.revealed = revealed
-        self.typingLine = typingLine
     }
 
     // MARK: Text
@@ -193,24 +182,16 @@ private struct LiveBuilder {
         }
     }
 
-    func caretOnLine(of location: Int) -> Bool {
-        guard let caret else { return false }
-        let l = line(at: location)
-        return caret >= l.start && caret <= l.contentsEnd
+    /// A line prefix is one once it ends in whitespace or has text after it: a lone `#` or `-` is still being typed.
+    func converts(_ marker: Marker) -> Bool {
+        let r = marker.range
+        guard r.length > 0 else { return false }
+        let last = char(r.end - 1)
+        if last == 32 || last == 9 { return true }
+        return r.end < length && !Self.isBreak(char(r.end))
     }
 
-    /// A line prefix converts once it ends in whitespace, has text after it, or the caret is elsewhere.
-    func converts(_ marker: Marker) -> Bool {
-        if revealed.contains(marker.range) { return false }
-        if let typingLine, line(at: marker.range.location).start == typingLine, caretOnLine(of: marker.range.location) { return false }
-        let r = marker.range
-        if r.length > 0 {
-            let last = char(r.end - 1)
-            if last == 32 || last == 9 { return true }
-        }
-        if r.end < length, !Self.isBreak(char(r.end)) { return true }
-        return !caretOnLine(of: r.location)
-    }
+    func isBlank(_ c: unichar) -> Bool { c == 32 || c == 9 || Self.isBreak(c) }
 
     mutating func add(_ range: TextSpan, _ style: Style) {
         if range.length > 0 { runs.append(LivePresentation.Run(range: range, style: style)) }
@@ -232,13 +213,22 @@ private struct LiveBuilder {
         switch node.kind {
         case .table(let alignments):
             table(node, alignments: alignments, ctx)
-        case .frontMatter, .mathBlock, .htmlBlock:
-            source(node, ctx, monospaced: true)
-        case .linkDefinition, .footnoteDefinition:
-            source(node, ctx, monospaced: false)
+        case .frontMatter, .mathBlock:
+            fencedBlock(node, fences: node.markers, copies: false, ctx)
+        case .htmlBlock:
+            html(node, ctx)
+        case .linkDefinition:
+            setLines(node.range, ctx, kind: .body)
+            add(node.range, .quiet)
+            if let marker = node.markers.first { bracketed(marker.range, opening: 1, style: nil) }
+        case .footnoteDefinition:
+            setLines(node.range, ctx, kind: .body)
+            if let marker = node.markers.first { bracketed(marker.range, opening: 2, style: .footnote) }
+            for child in node.children { block(child, ctx) }
         case .paragraph:
             setLines(node.range, ctx, kind: .body)
             inlines(node.children)
+            emptyItem(line(at: node.range.end).start, after: node.range.location, ctx)
         case .heading(let level, let setext):
             heading(node, level: level, setext: setext, ctx)
         case .blockQuote:
@@ -246,79 +236,108 @@ private struct LiveBuilder {
             inner.quote += 1
             setLines(node.range, inner, kind: nil)
             for marker in node.markers where marker.kind == .blockQuote {
-                add(marker.range, converts(marker) ? .hidden(.prefix) : .dimmed)
+                add(marker.range, .hidden(.prefix))
             }
             for child in node.children { block(child, inner) }
         case .list(let ordered, let start, _):
             for (index, item) in node.children.enumerated() {
-                listItem(item, ordered: ordered, number: start + index, ctx)
+                listItem(item, ordered: ordered, number: start + index, alone: node.children.count == 1, ctx)
             }
         case .listItem:
-            listItem(node, ordered: false, number: 1, ctx)
-        case .codeBlock(let language, let fenced):
-            codeBlock(node, language: language, fenced: fenced, ctx)
-        case .thematicBreak:
-            if let marker = node.markers.first, !revealed.contains(marker.range) {
-                add(marker.range, .hidden(.prefix))
-                setLines(node.range, ctx, kind: .rule)
+            listItem(node, ordered: false, number: 1, alone: true, ctx)
+        case .codeBlock(_, let fenced):
+            if fenced {
+                fencedBlock(node, fences: node.markers.filter { $0.kind == .codeFence }, copies: true, ctx)
             } else {
-                for marker in node.markers { add(marker.range, .dimmed) }
-                setLines(node.range, ctx, kind: .body)
+                openBlock(node, ctx)
             }
+        case .thematicBreak:
+            for marker in node.markers { add(marker.range, .hidden(.prefix)) }
+            setLines(node.range, ctx, kind: .rule)
         default:
             setLines(node.range, ctx, kind: .body)
             inline(node)
         }
     }
 
-    mutating func source(_ node: MarkdownNode, _ ctx: Context, monospaced: Bool) {
-        setLines(node.range, ctx, kind: .source(monospaced: monospaced))
-        add(node.range, .source(monospaced: monospaced))
+    /// Hides the brackets of `[label]:` or `[^label]:` at the start of a definition, keeping the label and the
+    /// space after it.
+    mutating func bracketed(_ range: TextSpan, opening: Int, style: Style?) {
+        var close = range.location
+        while close < range.end, char(close) != 93 { close += 1 }
+        add(TextSpan(location: range.location, length: opening), .hidden(.leading))
+        let label = TextSpan(min(close, range.location + opening)..<close)
+        if let style { add(label, style) }
+        add(TextSpan(close..<min(range.end, close + (style == nil ? 1 : 2))), .hidden(.trailing))
+    }
+
+    /// `- `, `* ` or `1. ` with no text yet on the last line of a paragraph: Markdown doesn't make it a list item
+    /// until it has text, but it already looks like one.
+    @discardableResult
+    mutating func emptyItem(_ start: Int, after paragraph: Int, _ ctx: Context) -> Bool {
+        guard start > paragraph else { return false }
+        let l = line(at: start)
+        var p = start
+        while p < l.contentsEnd, char(p) == 32 || char(p) == 9 || char(p) == 62 { p += 1 }
+        let first = p
+        var marker: LivePresentation.ListMarker?
+        if [45, 42, 43].contains(char(p)) {
+            p += 1
+            marker = .bullet
+        } else {
+            var value = 0
+            while p < l.contentsEnd, p - first < 9, char(p) >= 48, char(p) <= 57 { value = value * 10 + Int(char(p) - 48); p += 1 }
+            if p > first, char(p) == 46 || char(p) == 41 { p += 1; marker = .number(value) }
+        }
+        guard let marker, p < l.contentsEnd else { return false }
+        for i in p..<l.contentsEnd where char(i) != 32 && char(i) != 9 { return false }
+        add(TextSpan(start..<l.contentsEnd), .hidden(.prefix))
+        var inner = ctx
+        inner.list += 1
+        setLines(TextSpan(location: start, length: 0), inner, kind: .body)
+        info[start, default: LineInfo()].marker = marker
+        return true
     }
 
     mutating func heading(_ node: MarkdownNode, level: Int, setext: Bool, _ ctx: Context) {
         if setext {
-            let underline = node.markers.first { $0.kind == .setextUnderline }
-            if let underline, !caretOnLine(of: underline.range.location), !revealed.contains(underline.range) {
+            if let underline = node.markers.first(where: { $0.kind == .setextUnderline }) {
                 let underlineLine = line(at: underline.range.location)
                 let titleEnd = breakStart(before: underlineLine.start)
-                setLines(TextSpan(location: node.range.location, length: max(0, titleEnd - node.range.location)), ctx, kind: .heading(level: level))
-                add(TextSpan(titleEnd..<max(titleEnd, underlineLine.contentsEnd)), .hidden(.trailing))
-                setLines(TextSpan(location: underlineLine.start, length: 0), ctx, kind: .collapsed)
-            } else {
-                setLines(node.range, ctx, kind: .body)
-                for marker in node.markers { add(marker.range, .dimmed) }
+                let mark = char(underline.range.location)
+                var count = 0
+                for i in underline.range.location..<underline.range.end where char(i) == mark { count += 1 }
+                if count >= 3 {
+                    setLines(TextSpan(location: node.range.location, length: max(0, titleEnd - node.range.location)), ctx, kind: .heading(level: level))
+                    add(TextSpan(titleEnd..<max(titleEnd, underlineLine.contentsEnd)), .hidden(.trailing))
+                    setLines(TextSpan(location: underlineLine.start, length: 0), ctx, kind: .collapsed)
+                } else {
+                    setLines(node.range, ctx, kind: .body)
+                    emptyItem(underlineLine.start, after: node.range.location, ctx)
+                }
             }
+        } else if let prefix = node.markers.first(where: { $0.kind == .headingPrefix }), converts(prefix) {
+            add(prefix.range, .hidden(.prefix))
+            for marker in node.markers where marker.kind == .headingSuffix { add(marker.range, .hidden(.trailing)) }
+            setLines(node.range, ctx, kind: .heading(level: level))
         } else {
-            let prefix = node.markers.first { $0.kind == .headingPrefix }
-            if let prefix, converts(prefix) {
-                add(prefix.range, .hidden(.prefix))
-                for marker in node.markers where marker.kind == .headingSuffix { add(marker.range, .hidden(.trailing)) }
-                setLines(node.range, ctx, kind: .heading(level: level))
-            } else {
-                for marker in node.markers { add(marker.range, .dimmed) }
-                setLines(node.range, ctx, kind: .body)
-            }
+            setLines(node.range, ctx, kind: .body)
         }
         inlines(node.children)
     }
 
-    mutating func listItem(_ item: MarkdownNode, ordered: Bool, number: Int, _ ctx: Context) {
+    mutating func listItem(_ item: MarkdownNode, ordered: Bool, number: Int, alone: Bool, _ ctx: Context) {
         guard case .listItem(let task) = item.kind else { return block(item, ctx) }
         let bullet = item.markers.first { $0.kind == .listBullet || $0.kind == .listNumber }
         let box = item.markers.first { $0.kind == .taskBox }
         var inner = ctx
-        if let bullet, converts(bullet) {
+        if let bullet, converts(bullet) || !alone {
             inner.list += 1
             add(bullet.range, .hidden(.prefix))
             var marker: LivePresentation.ListMarker = ordered ? .number(number) : .bullet
             if let box, let task {
-                if converts(box) {
-                    add(box.range, .hidden(.prefix))
-                    marker = .task(checked: task == .checked)
-                } else {
-                    add(box.range, .dimmed)
-                }
+                add(box.range, .hidden(.prefix))
+                marker = .task(checked: task == .checked)
             }
             setLines(item.range, inner, kind: nil)
             let first = line(at: item.range.location).start
@@ -335,26 +354,33 @@ private struct LiveBuilder {
                 }
             }
         } else {
-            for marker in item.markers { add(marker.range, .dimmed) }
             setLines(item.range, inner, kind: nil)
         }
         for child in item.children { block(child, inner) }
     }
 
-    mutating func codeBlock(_ node: MarkdownNode, language: String?, fenced: Bool, _ ctx: Context) {
-        let lowered = language?.lowercased()
-        let fences = node.markers.filter { $0.kind == .codeFence }
-        guard fenced, let open = fences.first, lowered != "mermaid", lowered != "math", !revealed.contains(node.range) else {
-            // Indented code, diagrams and math, or a revealed block: every line shows, markers dimmed.
-            var starts: [Int] = []
-            forEachLine(node.range) { starts.append($0) }
-            for (i, start) in starts.enumerated() {
-                setLines(TextSpan(location: start, length: 0), ctx, kind: .code(top: i == 0, bottom: i == starts.count - 1))
+    /// A code block with no fence lines to hide: indented code, or `$$x$$` on one line. Its markers hide in place.
+    mutating func openBlock(_ node: MarkdownNode, _ ctx: Context) {
+        var starts: [Int] = []
+        forEachLine(node.range) { starts.append($0) }
+        for (i, start) in starts.enumerated() {
+            setLines(TextSpan(location: start, length: 0), ctx, kind: .code(top: i == 0, bottom: i == starts.count - 1))
+        }
+        if let first = starts.first, node.markers.isEmpty { info[first, default: LineInfo()].copySpan = node.content }
+        add(node.range, .codeBlock)
+        for marker in node.markers { add(marker.range, .hidden(marker.range.end <= node.content.location ? .leading : .trailing)) }
+    }
+
+    /// A block between two fence lines (code, math, front matter): the fence lines hide.
+    mutating func fencedBlock(_ node: MarkdownNode, fences: [Marker], copies: Bool, _ ctx: Context) {
+        guard let open = fences.first else { return openBlock(node, ctx) }
+        // `$$x$$` with text on the fences' own lines.
+        if case .mathBlock = node.kind {
+            func shared(_ marker: Marker) -> Bool {
+                let l = line(at: marker.range.location)
+                return text.substring(with: NSRange(location: l.start, length: l.contentsEnd - l.start)).contains { !" \t>$".contains($0) }
             }
-            if let first = starts.first { info[first, default: LineInfo()].copySpan = node.content }
-            for marker in node.markers { add(marker.range, .dimmed) }
-            add(node.range, .codeBlock)
-            return
+            if fences.contains(where: shared) { return openBlock(node, ctx) }
         }
         let openLine = line(at: open.range.location)
         add(TextSpan(open.range.location..<openLine.end), .hidden(.prefix))
@@ -370,7 +396,7 @@ private struct LiveBuilder {
             contentEnd = lineBreak
         }
         let contentStart = openLine.end
-        if contentStart < contentEnd || (close == nil && contentStart < length) {
+        if contentStart < contentEnd || (close != nil && contentStart == contentEnd) || (close == nil && contentStart < length) {
             var starts: [Int] = []
             forEachLine(TextSpan(contentStart..<max(contentStart, contentEnd))) { start in
                 if start >= contentStart, start <= contentEnd { starts.append(start) }
@@ -378,7 +404,7 @@ private struct LiveBuilder {
             for (i, start) in starts.enumerated() {
                 setLines(TextSpan(location: start, length: 0), ctx, kind: .code(top: false, bottom: close == nil && i == starts.count - 1))
             }
-            if let first = starts.first { info[first, default: LineInfo()].copySpan = node.content }
+            if let first = starts.first { info[first, default: LineInfo()].copySpan = copies ? node.content : nil }
             // Inside a list item each line starts with the item's indent, which isn't part of the code: hide it.
             let indent = open.range.location - openLine.start
             if indent > 0, ctx.quote == 0 {
@@ -393,9 +419,7 @@ private struct LiveBuilder {
     }
 
     mutating func table(_ node: MarkdownNode, alignments: [TableAlignment], _ ctx: Context) {
-        // A table draws as a grid, and its cells are edited in place (`TableCellSession`); the user can still
-        // ask to see it as typed.
-        if revealed.contains(node.range) { return source(node, ctx, monospaced: true) }
+        // A table draws as a grid, and its cells are edited in place (`TableCellSession`).
         var table = LivePresentation.Table(range: node.range, alignments: alignments, rows: [])
         for row in node.children {
             guard case .tableRow(let header) = row.kind else { continue }
@@ -447,11 +471,6 @@ private struct LiveBuilder {
         case .hardBreak:
             for marker in node.markers { add(marker.range, .hidden(.trailing)) }
         case .emphasis, .strong, .strikethrough, .code, .link, .autolink:
-            if revealed.contains(node.range) {
-                for marker in node.markers { add(marker.range, .dimmed) }
-                inlines(node.children)
-                return
-            }
             let style: Style
             switch node.kind {
             case .emphasis: style = .emphasis
@@ -459,19 +478,70 @@ private struct LiveBuilder {
             case .strikethrough: style = .strikethrough
             case .code: style = .code
             case .link(let destination, _), .autolink(let destination): style = .link(url: destination)
-            default: style = .dimmed
+            default: style = .quiet
             }
             add(node.content, style)
-            for marker in node.markers {
-                add(marker.range, .hidden(marker.range.location == node.range.location ? .leading : .trailing))
-            }
+            hideMarkers(of: node)
             inlines(node.children)
-        case .image, .footnoteReference, .math, .inlineHTML:
-            add(node.range, .dimmed)
+        case .image(let source, _):
+            add(node.range, .quiet)
+            // With no alt text, the file's name stands for it.
+            if node.content.length == 0, let close = node.markers.last, let name = fileName(of: source, in: close.range) {
+                add(TextSpan(node.range.location..<name.location), .hidden(.leading))
+                add(TextSpan(name.end..<node.range.end), .hidden(.trailing))
+            } else {
+                hideMarkers(of: node)
+                inlines(node.children)
+            }
+        case .footnoteReference:
+            add(node.content, .footnote)
+            add(TextSpan(node.range.location..<node.content.location), .hidden(.leading))
+            add(TextSpan(node.content.end..<node.range.end), .hidden(.trailing))
+        case .math:
+            add(node.content, .math)
+            hideMarkers(of: node)
+        case .inlineHTML:
+            add(node.range, .hidden(.trailing))
         default:
             inlines(node.children)
         }
     }
+
+    mutating func hideMarkers(of node: MarkdownNode) {
+        for marker in node.markers {
+            add(marker.range, .hidden(marker.range.end <= node.content.location ? .leading : .trailing))
+        }
+    }
+
+    /// Where an image's file name is written in its `](path/name.png)`.
+    func fileName(of source: String, in range: TextSpan) -> TextSpan? {
+        if let name = source.split(separator: "/").last {
+            let found = text.range(of: String(name), options: .backwards, range: range.nsRange)
+            if found.location != NSNotFound { return TextSpan(found) }
+        }
+        // Written encoded: all of what's between the parentheses.
+        return range.length > 3 ? TextSpan((range.location + 2)..<(range.end - 1)) : nil
+    }
+
+    /// An HTML block: its tags and comments hide, and a line left with nothing on it collapses.
+    mutating func html(_ node: MarkdownNode, _ ctx: Context) {
+        setLines(node.range, ctx, kind: .body)
+        var hidden: [NSRange] = []
+        Self.htmlSyntax.enumerateMatches(in: text as String, range: node.range.nsRange) { match, _, _ in
+            if let match { hidden.append(match.range) }
+        }
+        for range in hidden { add(TextSpan(range), .hidden(.trailing)) }
+        forEachLine(node.range) { start in
+            let l = line(at: start)
+            let shows = (l.start..<l.contentsEnd).contains { i in
+                !isBlank(char(i)) && !hidden.contains { NSLocationInRange(i, $0) }
+            }
+            if !shows, l.contentsEnd > l.start { info[l.start, default: LineInfo()].kind = .collapsed }
+        }
+    }
+
+    private static let htmlSyntax = try! NSRegularExpression(
+        pattern: #"<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?</\1\s*>|</?[A-Za-z][^>]*>|<[!?][^>]*>"#, options: [.caseInsensitive])
 
     // MARK: Lines
 

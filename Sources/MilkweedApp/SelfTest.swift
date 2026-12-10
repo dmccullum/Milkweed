@@ -281,7 +281,7 @@ enum SelfTest {
             }
         }
 
-        // Tables draw as a grid whose cells all wrap; with the caret in the table its rows show as Markdown.
+        // Tables draw as a grid whose cells all wrap.
         let wide = "| Path | Holds |\n|---|---|\n| `\(String(repeating: "a/long/folder/", count: 12))file.md` | Short |\n| `b.md` | Short |\n\nAfter.\n"
         if let (document, editor) = try await openLive(wide, named: "live-table-grid.md", in: folder) {
             editor.textView.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
@@ -327,6 +327,20 @@ enum SelfTest {
                   "viewport ends at \(editor.viewportEnd ?? -1), text after the table at \(after)")
             editor.cellCommand(#selector(NSResponder.insertBacktab(_:)))
             check("live: Shift-Tab moves to the cell before", editor.editingCell?.text == "`b.md`" && editor.editingCell?.column == 0)
+            check("live: a cell being edited shows no symbols", editor.cellShownText == "b.md", editor.cellShownText ?? "none")
+            editor.cellCommand(#selector(NSResponder.moveToEndOfLine(_:)))
+            for c in " **hi** x" { editor.typeInCell(String(c)) }
+            check("live: typed ** in a cell is bold", editor.editingCell?.text == "`b.md` **hi** x" && editor.cellShownText == "b.md hi x",
+                  "\(editor.editingCell?.text ?? "none") shows \(editor.cellShownText ?? "none")")
+            editor.typeInCell(" ")
+            editor.toggleInlineStyle(.bold)
+            for c in "it" { editor.typeInCell(String(c)) }
+            check("live: Bold in a cell makes typing bold", editor.editingCell?.text == "`b.md` **hi** x **it**" && editor.cellShownText == "b.md hi x it",
+                  "\(editor.editingCell?.text ?? "none") shows \(editor.cellShownText ?? "none")")
+            check("live: editing a cell keeps TextKit 2", editor.isTextKit2)
+            for _ in 0..<2 { editor.cellCommand(#selector(NSResponder.deleteBackward(_:))) }
+            check("live: deleting a cell's bold text removes its markers", editor.editingCell?.text.contains("****") == false
+                    && editor.editingCell?.text.hasPrefix("`b.md` **hi** x") == true, editor.editingCell?.text ?? "none")
             editor.cellCommand(#selector(NSResponder.insertNewline(_:)))
             check("live: Return ends the cell edit", editor.editingCell == nil)
             document.undoManager?.undo()
@@ -389,11 +403,13 @@ enum SelfTest {
             }
         }
 
-        // Bold in an empty document: `****` alone would be a rule; the caret stays inside it for typing.
+        // Bold in an empty document, with nothing to style yet: the text typed next is bold.
         if let (document, editor) = try await openLive("", named: "live-empty-bold.md", in: folder) {
             editor.toggleInlineStyle(.bold)
-            editor.textView.insertText("hello", replacementRange: editor.textView.selectedRange())
-            check("live: Bold in an empty line types inside the pair", editor.string == "**hello**", editor.string.debugDescription)
+            check("live: Bold in an empty line adds no symbols", editor.string.isEmpty, editor.string.debugDescription)
+            type("hello", into: editor)
+            check("live: Bold in an empty line makes typing bold", editor.string == "**hello**" && isHidden(editor, at: 0) && isHidden(editor, at: 7),
+                  editor.string.debugDescription)
             document.updateChangeCount(.changeCleared)
             document.close()
         }
@@ -498,22 +514,22 @@ enum SelfTest {
             document.close()
         }
 
-        // Typing Markdown: `**bold**` converts, `# ` converts on the space, ⌘Z shows the characters again.
+        // Typing Markdown: `**b` is bold at once with its markers hidden; `# ` is a heading on the space.
         if let (document, editor) = try await openLive("\n", named: "live-typing.md", in: folder) {
             let textView = editor.textView
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             type("a **b", into: editor)
-            check("live: an open construct stays visible", !isHidden(editor, at: 2))
-            type("**", into: editor)
+            check("live: typed **b is bold at once", editor.string == "a **b**\n" && isHidden(editor, at: 2) && isHidden(editor, at: 5),
+                  editor.string.debugDescription)
+            type("old text** c", into: editor)
+            check("live: typing ** steps out of bold", editor.string == "a **bold text** c\n", editor.string.debugDescription)
             endEvent()
-            try await Task.sleep(for: .milliseconds(300))
-            check("live: typed **bold** converts", editor.string == "a **b**\n" && isHidden(editor, at: 2) && isHidden(editor, at: 5))
-            check("live: undo names the conversion", textView.undoManager?.undoActionName == "Bold", textView.undoManager?.undoActionName ?? "none")
+            try await Task.sleep(for: .milliseconds(100))
             textView.undoManager?.undo()
-            check("live: ⌘Z after a conversion shows the characters", editor.string == "a **b**\n" && !isHidden(editor, at: 2),
-                  "\(editor.string.debugDescription), hidden \(isHidden(editor, at: 2))")
+            let undone = editor.string
             textView.undoManager?.redo()
-            check("live: redo hides them again", isHidden(editor, at: 2))
+            check("live: undo and redo typed bold", editor.string == "a **bold text** c\n" && undone != editor.string,
+                  "\(undone.debugDescription) → \(editor.string.debugDescription)")
 
             editor.load("\n", newline: "\n")
             textView.setSelectedRange(NSRange(location: 0, length: 0))

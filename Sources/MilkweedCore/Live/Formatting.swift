@@ -95,14 +95,6 @@ public struct LinkInfo: Sendable, Equatable {
     public var url: String
 }
 
-/// A construct that typing just completed, for “⌘Z shows the characters again”.
-public struct Conversion: Sendable, Equatable {
-    /// The node ranges (inline constructs) or marker ranges (line prefixes) that converted.
-    public var spans: [TextSpan]
-    /// The style's name, for the undo menu (“Undo Bold”).
-    public var name: String
-}
-
 /// Formatting commands as pure text transforms on Markdown: presets, inline toggles, links, checkboxes, and the
 /// edits Live makes so that deleting or retyping never leaves half a construct behind.
 public enum MarkdownFormatting {
@@ -455,9 +447,9 @@ public enum MarkdownFormatting {
     // MARK: Inline styles
 
     /// Bold, italic, strikethrough or code on the selection, Notes-style: off when the selection is already in
-    /// that style, on otherwise. With no selection: the word at the caret; between words, a pair of delimiters
-    /// with the caret between them (typing fills it); at the inner end of the style, the caret steps outside it
-    /// so typing continues plain.
+    /// that style, on otherwise. With no selection: the word at the caret; at the inner end of the style, the caret
+    /// steps outside it so typing continues plain, and at its outer end, back in. Nil between words: the style
+    /// waits for the text typed next (`TypingState.start`).
     public static func toggle(_ style: InlineStyle, selection: TextSpan, in text: NSString, tree: DocumentTree) -> TextChange? {
         let path = tree.path(containing: selection)
         if let node = path.last(where: { style.matches($0.kind) }),
@@ -468,14 +460,15 @@ public enum MarkdownFormatting {
             }
             return unwrap(node, selection: selection, in: text)
         }
+        if selection.length == 0, let node = path.last(where: { style.matches($0.kind) }), node.range.end == selection.location {
+            return TextChange(range: selection, replacement: "", selection: TextSpan(location: node.content.end, length: 0))
+        }
         var target = selection
         if target.length == 0 {
             if let word = word(at: selection.location, in: text) {
                 target = word
             } else {
-                let pair = style.delimiter + style.delimiter
-                let caret = selection.location + style.delimiter.utf16.count
-                return TextChange(range: selection, replacement: pair, selection: TextSpan(location: caret, length: 0))
+                return nil
             }
         }
         target = trimmed(target, in: text)
@@ -652,14 +645,22 @@ public enum MarkdownFormatting {
 
     /// Return in Live: continues a list or quote on the next line (the next number, an empty checkbox), or ends it
     /// when the item is empty. Nil for an ordinary line break (and inside code blocks).
-    public static func newline(at location: Int, in text: NSString, tree: DocumentTree?, newline: String) -> TextChange? {
-        if let tree, tree.path(containing: TextSpan(location: location, length: 0)).contains(where: {
+    public static func newline(at asked: Int, in text: NSString, tree: DocumentTree?, newline: String) -> TextChange? {
+        if let tree, tree.path(containing: TextSpan(location: asked, length: 0)).contains(where: {
             if case .codeBlock = $0.kind { return true }
             if case .frontMatter = $0.kind { return true }
             return false
         }) { return nil }
+        var location = asked, close = "", open = ""
+        if let tree { (location, close, open) = lineBreak(at: location, in: text, tree: tree) }
         let l = parts(ofLineAt: location, in: text)
-        guard location >= l.contentStart || (!l.hasBlockPrefix && location >= l.quoteEnd) else { return nil }
+        func broken(_ prefix: String) -> TextChange {
+            let insert = close + newline + prefix + open
+            return TextChange(range: TextSpan(location: location, length: 0), replacement: insert,
+                              selection: TextSpan(location: location + insert.utf16.count, length: 0))
+        }
+        let ordinary = location != asked || !close.isEmpty ? broken("") : nil
+        guard location >= l.contentStart || (!l.hasBlockPrefix && location >= l.quoteEnd) else { return ordinary }
         func sub(_ a: Int, _ b: Int) -> String { b > a ? text.substring(with: NSRange(location: a, length: b - a)) : "" }
         if l.bullet || l.number != nil {
             if !l.hasContent {
@@ -675,20 +676,16 @@ public enum MarkdownFormatting {
                 prefix += sub(l.innerStart, l.innerStart + 1) + " "
             }
             if l.task != nil { prefix += "[ ] " }
-            let insert = newline + prefix
-            return TextChange(range: TextSpan(location: location, length: 0), replacement: insert,
-                              selection: TextSpan(location: location + insert.utf16.count, length: 0))
+            return broken(prefix)
         }
         if l.heading == nil, l.quoteLevels > 0 {
             if !l.hasContent {
                 let cut = TextSpan(l.start..<l.contentsEnd)
                 return TextChange(range: cut, replacement: "", selection: TextSpan(location: l.start, length: 0))
             }
-            let insert = newline + sub(l.start, l.quoteEnd)
-            return TextChange(range: TextSpan(location: location, length: 0), replacement: insert,
-                              selection: TextSpan(location: location + insert.utf16.count, length: 0))
+            return broken(sub(l.start, l.quoteEnd))
         }
-        return nil
+        return ordinary
     }
 
     /// Adjusts an edit Live is about to make so that no construct is left half-marked: deleting all of a
@@ -701,8 +698,22 @@ public enum MarkdownFormatting {
             while grew {
                 grew = false
                 tree.forEachNode(touching: r) { node in
-                    guard !grew, node.kind.isInlineMarkup, !node.markers.isEmpty, !r.contains(node.range),
-                          node.content.length > 0, r.contains(node.content) else { return }
+                    guard !grew, !r.contains(node.range) else { return }
+                    switch node.kind {
+                    case .image where node.content.length == 0:
+                        // Shown as its file name: it goes as one.
+                        guard node.range.intersects(r) else { return }
+                    case .footnoteReference:
+                        guard r.contains(node.content) else { return }
+                    case .text:
+                        // An escaped character goes with its backslash.
+                        guard let escape = node.markers.first(where: { $0.kind == .escape && $0.range.end == r.location }) else { return }
+                        r = TextSpan(escape.range.location..<r.end)
+                        grew = true
+                        return
+                    default:
+                        guard node.kind.isInlineMarkup, !node.markers.isEmpty, node.content.length > 0, r.contains(node.content) else { return }
+                    }
                     r = TextSpan(min(r.location, node.range.location)..<max(r.end, node.range.end))
                     grew = true
                 }
@@ -748,45 +759,5 @@ public enum MarkdownFormatting {
             drop += node.markers.map(\.range).filter { $0.intersects(r) }
         }
         return string(in: r, of: text, skipping: drop)
-    }
-
-    /// The construct that typing just completed at `location` (its closing marker, or a line prefix's space,
-    /// ends there), if any.
-    public static func conversion(endingAt location: Int, in text: NSString, tree: DocumentTree) -> Conversion? {
-        var spans: [TextSpan] = []
-        var name: String?
-        tree.forEachNode(touching: TextSpan(location: location, length: 0)) { node in
-            if node.kind.isInlineMarkup, !node.markers.isEmpty, node.range.end == location, node.content.length > 0 {
-                spans.append(node.range)
-                if name == nil {
-                    switch node.kind {
-                    case .strong: name = "Bold"
-                    case .emphasis: name = "Italic"
-                    case .strikethrough: name = "Strikethrough"
-                    case .code: name = "Code"
-                    default: name = "Link"
-                    }
-                }
-                return
-            }
-            for marker in node.markers where marker.range.end == location && marker.range.length > 1 {
-                let last = text.character(at: location - 1)
-                guard last == 32 || last == 9 else { continue }
-                switch marker.kind {
-                case .headingPrefix:
-                    if case .heading(let level, _) = node.kind {
-                        spans.append(marker.range)
-                        name = level == 1 ? "Title" : level == 2 ? "Heading" : "Subheading"
-                    }
-                case .listBullet: spans.append(marker.range); name = "Bulleted List"
-                case .listNumber: spans.append(marker.range); name = "Numbered List"
-                case .taskBox: spans.append(marker.range); name = "Checklist"
-                case .blockQuote: spans.append(marker.range); name = "Block Quote"
-                default: break
-                }
-            }
-        }
-        guard let name, !spans.isEmpty else { return nil }
-        return Conversion(spans: spans, name: name)
     }
 }

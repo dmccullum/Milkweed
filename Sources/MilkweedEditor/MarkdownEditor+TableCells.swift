@@ -246,7 +246,8 @@ extension MarkdownEditor {
         guard beginCellEdit(row: row, column: column), let session = cellSession else { return false }
         // From the field's own layout. Not `characterIndexForInsertion(at:)`: AppKit answers that through the text
         // view under the point, the page's own, and asking it switches the page to TextKit 1.
-        session.field.setSelectedRange(NSRange(location: session.characterIndex(at: inCell), length: 0))
+        let caret = HiddenRuns(storage: session.field.textStorage!).restingPosition(session.characterIndex(at: inCell))
+        session.field.setSelectedRange(NSRange(location: caret, length: 0))
         return true
     }
 }
@@ -269,6 +270,15 @@ extension MarkdownEditor {
 
     /// Types into the cell being edited, as the keyboard would (self-test).
     public func typeInCell(_ text: String) { cellSession?.field.insertText(text, replacementRange: cellSession?.field.selectedRange() ?? NSRange()) }
+
+    /// The cell field's text as it shows, without its hidden markers (self-test).
+    public var cellShownText: String? {
+        guard let storage = cellSession?.field.textStorage else { return nil }
+        let hidden = HiddenRuns(storage: storage)
+        return storage.string.utf16.enumerated().reduce(into: "") { out, c in
+            if hidden.edge(c.offset) == nil, let scalar = Unicode.Scalar(c.element) { out.unicodeScalars.append(scalar) }
+        }
+    }
 
     /// Sends a key command (Tab, Return, an arrow) to the cell being edited (self-test).
     public func cellCommand(_ selector: Selector) { cellSession?.field.doCommand(by: selector) }

@@ -108,26 +108,31 @@ nonisolated struct TableCells: Hashable, @unchecked Sendable {
     static func draw(_ string: NSAttributedString, at origin: CGPoint, width: CGFloat) {
         let (storage, manager, container) = layout(string, width: width)
         withExtendedLifetime(storage) {
-            string.enumerateAttribute(.milkweedInlineCode, in: NSRange(location: 0, length: string.length)) { value, r, _ in
-                guard value != nil, r.length > 0 else { return }
-                let font = string.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont
-                    ?? NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
-                let kern = (string.attribute(.kern, at: NSMaxRange(r) - 1, effectiveRange: nil) as? CGFloat) ?? 0
-                let pad = max(0, kern - 1)
-                let glyphs = manager.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
-                manager.enumerateLineFragments(forGlyphRange: glyphs) { line, _, _, lineGlyphs, _ in
-                    let part = NSIntersectionRange(glyphs, lineGlyphs)
-                    guard part.length > 0 else { return }
-                    let bounds = manager.boundingRect(forGlyphRange: part, in: container)
-                    let baseline = line.minY + manager.location(forGlyphAt: part.location).y
-                    let trailing = NSMaxRange(part) == NSMaxRange(glyphs) ? kern : 0
-                    let rect = CGRect(x: origin.x + bounds.minX - pad, y: origin.y + baseline - font.ascender - 1.5,
-                                      width: bounds.width - trailing + 2 * pad, height: font.ascender - font.descender + 3)
-                    EditorTheme.codeFill.setFill()
-                    NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
-                }
-            }
+            drawCodeFills(in: storage, manager: manager, container: container, at: origin)
             manager.drawGlyphs(forGlyphRange: manager.glyphRange(for: container), at: origin)
+        }
+    }
+
+    /// The rounded fills behind `string`'s inline code, as `manager` laid it out.
+    static func drawCodeFills(in string: NSAttributedString, manager: NSLayoutManager, container: NSTextContainer, at origin: CGPoint) {
+        string.enumerateAttribute(.milkweedInlineCode, in: NSRange(location: 0, length: string.length)) { value, r, _ in
+            guard value != nil, r.length > 0 else { return }
+            let font = string.attribute(.font, at: r.location, effectiveRange: nil) as? NSFont
+                ?? NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+            let kern = (string.attribute(.kern, at: NSMaxRange(r) - 1, effectiveRange: nil) as? CGFloat) ?? 0
+            let pad = max(0, kern - 1)
+            let glyphs = manager.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            manager.enumerateLineFragments(forGlyphRange: glyphs) { line, _, _, lineGlyphs, _ in
+                let part = NSIntersectionRange(glyphs, lineGlyphs)
+                guard part.length > 0 else { return }
+                let bounds = manager.boundingRect(forGlyphRange: part, in: container)
+                let baseline = line.minY + manager.location(forGlyphAt: part.location).y
+                let trailing = NSMaxRange(part) == NSMaxRange(glyphs) ? kern : 0
+                let rect = CGRect(x: origin.x + bounds.minX - pad, y: origin.y + baseline - font.ascender - 1.5,
+                                  width: bounds.width - trailing + 2 * pad, height: font.ascender - font.descender + 3)
+                EditorTheme.codeFill.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+            }
         }
     }
 }
@@ -238,7 +243,7 @@ final class LiveTheme {
         case .rule:
             style.minimumLineHeight = theme.lineHeight
             style.maximumLineHeight = theme.lineHeight
-        case .body, .source:
+        case .body:
             style.minimumLineHeight = natural
             style.lineSpacing = max(0, theme.lineHeight - natural)
         case .tableRow:
@@ -307,9 +312,8 @@ final class LiveTheme {
 
 /// Turns a `LivePresentation` into text storage attributes.
 enum LiveStyler {
-    /// Styles `range` (whole lines). `pending` are typed syntax characters to dim while they are still plain text.
-    /// Call inside `beginEditing()` / `endEditing()`.
-    static func apply(_ presentation: LivePresentation, to storage: NSTextStorage, range: NSRange, theme: LiveTheme, pending: [Int]) {
+    /// Styles `range` (whole lines). Call inside `beginEditing()` / `endEditing()`.
+    static func apply(_ presentation: LivePresentation, to storage: NSTextStorage, range: NSRange, theme: LiveTheme) {
         let base = theme.theme
         storage.setAttributes(base.base, range: range)
         guard range.length > 0 else { return }
@@ -328,9 +332,6 @@ enum LiveStyler {
             case .heading(let level): font = theme.heading(level)
             case .code, .fence: font = theme.mono
             case .tableRow(let header): font = header ? base.bold : base.regular
-            case .source(let monospaced):
-                font = monospaced ? theme.mono : base.regular
-                colour = .secondaryLabelColor
             default: break
             }
             // Print C: quotes in italic secondary text, done tasks in secondary text.
@@ -350,10 +351,11 @@ enum LiveStyler {
             guard let r = clip(run.range) else { continue }
             switch run.style {
             case .hidden(let edge): hidden.append((r, edge))
-            case .dimmed: storage.addAttribute(.foregroundColor, value: EditorTheme.marker, range: r)
-            case .source(let monospaced):
-                storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
-                if monospaced { storage.addAttribute(.font, value: theme.mono, range: r) }
+            case .quiet: storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: r)
+            case .math: storage.addAttribute(.font, value: theme.inlineMono, range: r)
+            case .footnote:
+                storage.addAttributes([.font: NSFont(descriptor: base.regular.fontDescriptor, size: (theme.em * 0.7).rounded()) ?? base.regular,
+                                       .baselineOffset: (theme.em * 0.3).rounded(), .foregroundColor: EditorTheme.accent], range: r)
             case .strong, .emphasis:
                 let bold = run.style == .strong
                 storage.enumerateAttribute(.font, in: r) { value, sub, _ in
@@ -386,13 +388,9 @@ enum LiveStyler {
             storage.removeAttribute(.strikethroughStyle, range: r)
             storage.removeAttribute(.backgroundColor, range: r)
             storage.removeAttribute(.milkweedLink, range: r)
+            storage.removeAttribute(.baselineOffset, range: r)
         }
         layOutTables(presentation, in: storage, range: range, theme: theme)
-        for location in pending where location >= range.location && location < upper {
-            if storage.attribute(.milkweedHidden, at: location, effectiveRange: nil) == nil {
-                storage.addAttribute(.foregroundColor, value: EditorTheme.marker, range: NSRange(location: location, length: 1))
-            }
-        }
     }
 }
 
@@ -497,7 +495,7 @@ extension LiveStyler {
                         cellStarts.append((cell?.content.location ?? row.line.end) - row.line.location)
                         ends.append((cell?.content.end ?? row.line.end) - row.line.location)
                     }
-                    // The cell being edited in place: room for its field, which shows the cell's Markdown.
+                    // The cell being edited in place: room for its field.
                     if let editing = theme.editingRow, editing.location == lineRange.location { height = max(height, editing.height) }
                     storage.addAttributes([.font: theme.hiddenFont, .foregroundColor: NSColor.clear], range: lineRange)
                     storage.removeAttribute(.milkweedInlineCode, range: lineRange)

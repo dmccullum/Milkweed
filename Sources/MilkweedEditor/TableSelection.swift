@@ -160,10 +160,12 @@ extension MarkdownEditor {
         }
     }
 
-    /// The selected cells' text, tabs between columns and a line for each row.
+    /// The selected cells as Markdown: a table, its header the first row of them, or one cell's text.
     var cellBlockText: String? {
         guard let cellBlock else { return nil }
-        return cellRanges(cellBlock).map { $0.map { storage.mutableString.substring(with: $0) }.joined(separator: "\t") }.joined(separator: "\n")
+        let cells = cellRanges(cellBlock).map { $0.map { storage.mutableString.substring(with: $0) } }
+        if cells.count == 1, cells[0].count == 1 { return cells[0][0] }
+        return MarkdownFormatting.table(of: cells, newline: "\n")
     }
 
     /// Empties the selected cells, as one undo step.
@@ -389,26 +391,5 @@ extension MarkdownTextView {
         isTrackingMouse = true
         body()
         isTrackingMouse = false
-    }
-
-    override public func cut(_ sender: Any?) {
-        guard let editor, editor.cellBlock != nil else { return super.cut(sender) }
-        copy(sender)
-        editor.clearCells()
-    }
-
-    override public func copy(_ sender: Any?) {
-        guard let text = editor?.cellBlockText else { return super.copy(sender) }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
-    override public func delete(_ sender: Any?) {
-        if editor?.clearCells() != true { super.delete(sender) }
-    }
-
-    override public func paste(_ sender: Any?) {
-        guard let editor, editor.cellBlock != nil, editor.replaceCells() else { return super.paste(sender) }
-        editor.cellSession?.field.paste(sender)
     }
 }

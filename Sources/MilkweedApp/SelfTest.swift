@@ -417,9 +417,11 @@ enum SelfTest {
                 check("live: dragging back selects in the cell again", editor.isEditingCell && editor.tableSelectionRects.isEmpty && !(editor.cellSelectedText ?? "").isEmpty)
                 editor.cellCommand(#selector(NSResponder.moveRight(_:)))
                 drag(from: a, to: [eps], in: editor)
-                NSPasteboard.general.clearContents()
-                editor.textView.copy(nil)
-                check("live: copying cells", NSPasteboard.general.string(forType: .string) == "Alpha one\nGamma\nEps", NSPasteboard.general.string(forType: .string) ?? "nothing")
+                // Not the general pasteboard, which is the user's.
+                let copied = NSPasteboard(name: NSPasteboard.Name("MilkweedSelfTest"))
+                copied.clearContents()
+                _ = editor.textView.writeSelection(to: copied, types: [.string])
+                check("live: copying cells", copied.string(forType: .string) == "| Alpha one |\n| --- |\n| Gamma |\n| Eps |", copied.string(forType: .string) ?? "nothing")
                 endEvent()
                 try await Task.sleep(for: .milliseconds(150))
                 editor.textView.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
@@ -599,8 +601,47 @@ enum SelfTest {
             textView.setSelectedRange((editor.string as NSString).range(of: "bold"))
             _ = textView.writeSelection(to: pasteboard, types: [.string, .rtf])
             check("live: copy writes the Markdown", pasteboard.string(forType: .string) == "**bold**", pasteboard.string(forType: .string) ?? "none")
-            let rtf = pasteboard.data(forType: .rtf).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
-            check("live: copy writes RTF without markers", rtf?.string == "bold", rtf?.string ?? "none")
+            check("live: copy writes only Markdown", pasteboard.data(forType: .rtf) == nil)
+
+            // Paste: Markdown is read as Markdown, and rich text becomes it.
+            func put(_ text: String, _ type: NSPasteboard.PasteboardType = .string, at marked: String) {
+                let parts = marked.components(separatedBy: "¦")
+                editor.load(parts.joined(), newline: "\n")
+                textView.setSelectedRange(NSRange(location: parts[0].utf16.count, length: parts.count > 2 ? parts[1].utf16.count : 0))
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: type)
+                editor.paste(from: pasteboard)
+            }
+            let pastedTable = "| A | B |\n| --- | --- |\n| 1 | **2** |"
+            put(pastedTable, at: "Before¦\n")
+            check("live: pasting a table", editor.string.hasPrefix("Before\n\n\(pastedTable)\n"), editor.string.debugDescription)
+            check("live: a pasted table is a grid", editor.cellCenter(row: 8, column: 0) != nil && !editor.isEditingCell)
+            document.undoManager?.undo()
+            check("live: undo takes a paste back in one step", editor.string == "Before\n", editor.string.debugDescription)
+            put("# Title\n\nSome **bold**", at: "¦")
+            check("live: pasting Markdown", editor.string == "# Title\n\nSome **bold**", editor.string.debugDescription)
+            put("now", at: "a ¦**bold**¦ b\n")
+            check("live: pasting over bold", editor.string == "a now b\n", editor.string.debugDescription)
+            put("<h2>Two</h2><p>A <b>b</b></p>", .html, at: "¦")
+            check("live: pasting a web page", editor.string == "## Two\n\nA **b**", editor.string.debugDescription)
+            let bold = NSMutableAttributedString(string: "plain bold", attributes: [.font: NSFont.systemFont(ofSize: 13)])
+            bold.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: 13), range: NSRange(location: 6, length: 4))
+            editor.load("", newline: "\n")
+            pasteboard.clearContents()
+            pasteboard.setData(bold.rtf(from: NSRange(location: 0, length: 10), documentAttributes: [:]), forType: .rtf)
+            editor.paste(from: pasteboard)
+            check("live: pasting rich text", editor.string == "plain **bold**", editor.string.debugDescription)
+            for (text, result) in [("x|**y**", "| x\\|**y** | b |\n| --- | --- |\n| c | d |\n"), ("# One\n\nTwo", "| One Two | b |\n| --- | --- |\n| c | d |\n"),
+                                   ("1\t2\n3\t4\n5\t6", "| 1 | 2 |\n| --- | --- |\n| 3 | 4 |\n| 5 | 6 |\n")] {
+                editor.load("| a | b |\n| --- | --- |\n| c | d |\n", newline: "\n")
+                try await Task.sleep(for: .milliseconds(100))
+                if let p = editor.cellCenter(row: 0, column: 0) { drag(from: p, to: [], in: editor) }
+                editor.cellCommand(#selector(NSText.selectAll(_:)))
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                editor.paste(from: pasteboard)
+                check("live: pasting \(text.debugDescription) in a cell", editor.string == result, editor.string.debugDescription)
+            }
             pasteboard.releaseGlobally()
 
             // Deleting the last visible character of bold removes its markers.

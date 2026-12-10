@@ -615,24 +615,6 @@ extension MarkdownEditor {
         }
         return rect
     }
-
-    // MARK: Pasteboard
-
-    /// Live's copy: the Markdown as plain text, the rendered text (markers left out) as RTF.
-    func pasteboardContents(for range: NSRange) -> (markdown: String, rtf: Data?)? {
-        guard isLive, let tree, range.length > 0 else { return nil }
-        let markdown = MarkdownFormatting.markdown(for: TextSpan(range), in: text, tree: tree)
-        let rendered = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
-        var hidden: [NSRange] = []
-        rendered.enumerateAttribute(.milkweedHidden, in: NSRange(location: 0, length: rendered.length)) { value, r, _ in
-            if value != nil { hidden.append(r) }
-        }
-        for r in hidden.reversed() { rendered.deleteCharacters(in: r) }
-        let all = NSRange(location: 0, length: rendered.length)
-        for key in [NSAttributedString.Key.milkweedHidden, .milkweedLink, .milkweedDecoration] { rendered.removeAttribute(key, range: all) }
-        let rtf = rendered.rtf(from: all, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        return (markdown, rtf)
-    }
 }
 
 // MARK: - The text view's side of Live
@@ -683,21 +665,6 @@ extension MarkdownTextView {
             setSelectedRange(NSRange(location: edit.caret, length: 0))
         }
         return false
-    }
-
-    override public var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
-        editor?.isLive == true ? [.rtf, .string] : super.writablePasteboardTypes
-    }
-
-    override public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
-        guard let contents = editor?.pasteboardContents(for: selectedRange()) else {
-            return super.writeSelection(to: pboard, types: types)
-        }
-        let declared = types.filter { $0 == .string || $0 == .rtf }
-        pboard.declareTypes(declared.isEmpty ? [.string] : declared, owner: nil)
-        pboard.setString(contents.markdown, forType: .string)
-        if declared.contains(.rtf), let rtf = contents.rtf { pboard.setData(rtf, forType: .rtf) }
-        return true
     }
 
     override public func mouseDown(with event: NSEvent) {

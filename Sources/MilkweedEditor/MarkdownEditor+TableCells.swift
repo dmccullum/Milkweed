@@ -150,6 +150,20 @@ extension MarkdownEditor {
         if caretAfterTable || hadFocus && caret != nil { textView.window?.makeFirstResponder(textView) }
     }
 
+    /// Closes the cell being edited and drops the selected cells, for text about to be replaced whole.
+    func discardCellEdit() {
+        cellBlock = nil
+        guard let session = cellSession else { return }
+        session.finished = true
+        cellSession = nil
+        let hadFocus = textView.window?.firstResponder === session.field
+        session.field.removeFromSuperview()
+        hideTableHandles()
+        textView.editingCell = nil
+        liveTheme?.editingRow = nil
+        if hadFocus { textView.window?.makeFirstResponder(textView) }
+    }
+
     /// Undo and redo for an edit made in a cell: swaps the cell's text back and registers the reverse.
     func replaceCell(_ range: NSRange, with text: String) {
         if let cellSession { endCellEdit(cellSession, caretAfterTable: false) }

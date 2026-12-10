@@ -89,6 +89,19 @@ final class TableCellField: NSTextView {
     @objc func milkweedCellCopy(_ sender: Any?) { copy(sender) }
     @objc func milkweedCellPaste(_ sender: Any?) { paste(sender) }
 
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard let session, let editor = session.editor, let tree = editor.tree, selectedRange().length > 0 else { return false }
+        pboard.declareTypes([.string], owner: nil)
+        return pboard.setString(MarkdownFormatting.markdown(for: session.documentSpan(selectedRange()), in: editor.storage.mutableString, tree: tree),
+                                forType: .string)
+    }
+
+    override func paste(_ sender: Any?) {
+        if session?.editor?.paste(from: .general) != true { super.paste(sender) }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         // Inline code's fill, as the grid draws it.
         if let textStorage, let layoutManager, let textContainer {
@@ -291,6 +304,18 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
                                   selection: TextSpan(location: edit.range.location + replacement.utf16.count, length: 0)))
     }
 
+    /// Puts `markdown`, one line of it, in place of the selection.
+    func paste(_ markdown: String) {
+        let selection = field.selectedRange()
+        let text = MarkdownFormatting.cellText(markdown)
+        field.breakUndoCoalescing()
+        if !protect(selection, replacement: text) {
+            let span = documentSpan(selection)
+            perform(TextChange(range: span, replacement: text, selection: TextSpan(location: span.location + text.utf16.count, length: 0)))
+        }
+        field.breakUndoCoalescing()
+    }
+
     // MARK: NSTextViewDelegate
 
     func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRanges old: [NSValue], toCharacterRanges new: [NSValue]) -> [NSValue] {
@@ -309,14 +334,8 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
     /// A typed `|` would end the cell and a line break the row: write them as `\|` and a space.
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         guard !rewriting, !isPerforming, let replacement = replacementString, replacement.contains(where: { $0 == "|" || $0.isNewline }) else { return true }
-        var safe = ""
-        var previous: Character?
-        for c in replacement {
-            if c == "|", previous != "\\" { safe += "\\|" } else if c.isNewline { safe += " " } else { safe.append(c) }
-            previous = c
-        }
         rewriting = true
-        textView.insertText(safe, replacementRange: affectedCharRange)
+        textView.insertText(MarkdownFormatting.cellText(replacement), replacementRange: affectedCharRange)
         rewriting = false
         return false
     }

@@ -217,6 +217,23 @@ extension MarkdownFormatting {
         return TableEdit(change: change, tableStart: position.tableStart, row: row ?? position.row, column: column ?? position.column)
     }
 
+    static func pasteIntoTable(_ cells: [[String]], at position: TablePosition, in text: NSString, tree: DocumentTree, newline: String) -> TableEdit? {
+        guard var grid = TableGrid(at: position.tableStart, in: text, tree: tree), let width = cells.map(\.count).max(), width > 0,
+              position.row < grid.rows.count, position.column < grid.columns else { return nil }
+        let extra = max(0, position.column + width - grid.columns)
+        grid.editColumns { row, blank in row += Array(repeating: blank, count: extra) }
+        let columns = grid.columns + extra
+        while grid.rows.count < position.row + cells.count {
+            grid.rows.append(TableGrid.Row(cells: Array(repeating: TableGrid.blank, count: columns)))
+        }
+        for (i, row) in cells.enumerated() {
+            for (j, cell) in row.enumerated() { grid.rows[position.row + i].cells[position.column + j] = cell.isEmpty ? TableGrid.blank : " \(cell) " }
+        }
+        let change = difference(from: grid.range, to: grid.text(newline: newline), in: text, caret: position.tableStart)
+        return TableEdit(change: change, tableStart: position.tableStart, row: position.row + cells.count - 1,
+                         column: position.column + max(1, cells.last!.count) - 1)
+    }
+
     /// A new table of empty cells after the block at `location`, or on its line when that is blank.
     public static func insertTable(columns: Int = 3, rows: Int = 3, at location: Int, in text: NSString, tree: DocumentTree,
                                    newline: String = "\n") -> TableEdit {

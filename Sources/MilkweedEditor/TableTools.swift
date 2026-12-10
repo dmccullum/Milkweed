@@ -33,7 +33,7 @@ extension MarkdownEditor {
         perform(edit, actionName: command.name)
     }
 
-    private func perform(_ edit: TableEdit, actionName: String) {
+    func perform(_ edit: TableEdit, actionName: String) {
         keepCaretOutOfCells = true
         perform(edit.change, actionName: actionName)
         keepCaretOutOfCells = false

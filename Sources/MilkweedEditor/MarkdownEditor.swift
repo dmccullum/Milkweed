@@ -243,6 +243,7 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     public func load(_ text: String, newline: String) {
         textView.newline = newline
         textView.breakUndoCoalescing()
+        discardCellEdit()
         parseTask?.cancel()
         tree = nil
         pendingRestyle = nil

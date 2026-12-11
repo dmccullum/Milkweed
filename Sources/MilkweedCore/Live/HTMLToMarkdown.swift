@@ -174,7 +174,8 @@ public enum HTMLToMarkdown {
 
         private mutating func list(_ element: XMLElement, ordered: Bool, _ style: Style) -> [String] {
             var items: [String] = []
-            var number = Int(element.attribute(forName: "start")?.stringValue ?? "") ?? 1
+            // Markdown's list numbers have nine digits at most.
+            var number = Int(element.attribute(forName: "start")?.stringValue ?? "").flatMap { 0...999_999_999 ~= $0 ? $0 : nil } ?? 1
             var width = 2
             for child in element.children ?? [] {
                 guard let child = child as? XMLElement, !Self.isHidden(child) else { continue }
@@ -233,25 +234,35 @@ public enum HTMLToMarkdown {
             let isLayout = columns < 2 && rows.count < 2 || Self.descendants(of: element).contains { ["table", "h1", "h2", "pre"].contains(Self.tag($0)) }
             if isLayout { return rows.joined().flatMap { blocks(in: $0, style) } }
 
-            var alignments = [String](repeating: "---", count: columns)
-            var lines: [String] = []
+            // Each cell's text at its column. A merged cell's text is in the first of its cells; the others are empty.
+            var grid: [[Int: String]] = []
+            var aligned: [Int: String] = [:]
+            var taken: [Int: Int] = [:]
             for (i, row) in rows.enumerated() {
-                var cells: [String] = []
-                for (j, cell) in row.enumerated() {
+                var cells: [Int: String] = [:]
+                var next = 0
+                var below: [Int: Int] = [:]
+                for cell in row {
+                    while taken[next, default: 0] > 0 { next += 1 }
+                    func span(_ name: String) -> Int { min(max(Int(cell.attribute(forName: name)?.stringValue ?? "") ?? 1, 1), 100) }
                     var runs = inlineChildren(of: cell, self.style(style, of: cell))
                     if i == 0 { for k in runs.indices { runs[k].style.bold = false } }
-                    cells.append(text(runs, in: .cell))
+                    cells[next] = text(runs, in: .cell)
                     switch Self.css(cell)["text-align"] ?? cell.attribute(forName: "align")?.stringValue?.lowercased() {
-                    case "right": alignments[j] = "--:"
-                    case "center" where i > 0: alignments[j] = ":-:"
+                    case "right": aligned[next] = "--:"
+                    case "center" where i > 0: aligned[next] = ":-:"
                     default: break
                     }
-                    let span = Int(cell.attribute(forName: "colspan")?.stringValue ?? "") ?? 1
-                    if span > 1 { cells += Array(repeating: "", count: max(0, min(span - 1, columns - cells.count))) }
+                    let height = span("rowspan")
+                    for column in next..<next + span("colspan") where height > 1 { below[column] = height - 1 }
+                    next += span("colspan")
                 }
-                cells += Array(repeating: "", count: max(0, columns - cells.count))
-                lines.append("| " + cells.prefix(columns).joined(separator: " | ") + " |")
+                taken = taken.mapValues { max(0, $0 - 1) }.merging(below) { max($0, $1) }
+                grid.append(cells)
             }
+            let width = (grid.compactMap { $0.keys.max() }.max() ?? 0) + 1
+            var lines = grid.map { cells in "| " + (0..<width).map { cells[$0] ?? "" }.joined(separator: " | ") + " |" }
+            let alignments = (0..<width).map { aligned[$0] ?? "---" }
             lines.insert("| " + alignments.joined(separator: " | ") + " |", at: 1)
             return [lines.joined(separator: "\n")]
         }

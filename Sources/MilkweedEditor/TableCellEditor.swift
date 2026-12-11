@@ -11,13 +11,40 @@ final class TableCellField: NSTextView {
 
     override func doCommand(by selector: Selector) {
         if let session, session.handle(selector) { return }
+        // A caret that moved on its own starts a new undo step.
+        if !["insertText:", "deleteBackward:", "deleteForward:", "noop:"].contains(NSStringFromSelector(selector)) { session?.breakUndo() }
         let saved = currentCommand
         currentCommand = selector
         super.doCommand(by: selector)
         currentCommand = saved
     }
 
+    // Undo in a cell is the document's. The field's own undo manager has nothing in it (`TableCellSession.noUndo`).
+    @objc func undo(_ sender: Any?) { session?.editor?.textView.undoManager?.undo() }
+    @objc func redo(_ sender: Any?) { session?.editor?.textView.undoManager?.redo() }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        let manager = session?.editor?.textView.undoManager
+        switch item.action {
+        case #selector(undo(_:)): return manager?.canUndo ?? false
+        case #selector(redo(_:)): return manager?.canRedo ?? false
+        default: return super.validateUserInterfaceItem(item)
+        }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        session?.breakUndo()
+        super.selectAll(sender)
+    }
+
+    override func cut(_ sender: Any?) {
+        session?.breakUndo()
+        super.cut(sender)
+        session?.breakUndo()
+    }
+
     override func mouseDown(with event: NSEvent) {
+        session?.breakUndo()
         if let session, let editor = session.editor {
             let point = convert(event.locationInWindow, from: nil)
             let modifiers = event.modifierFlags.intersection([.shift, .command, .control, .option])
@@ -48,8 +75,7 @@ final class TableCellField: NSTextView {
     }
 
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
-        let replaying = undoManager?.isUndoing == true || undoManager?.isRedoing == true
-        if !replaying, !hasMarkedText(), affectedRanges.count == 1, let strings = replacementStrings, strings.count == 1,
+        if !hasMarkedText(), affectedRanges.count == 1, let strings = replacementStrings, strings.count == 1,
            let session, session.protect(affectedRanges[0].rangeValue, replacement: strings[0]) { return false }
         return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
     }
@@ -127,8 +153,13 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
     let header: Bool
     /// The cell's text in the document, kept current as the field changes.
     private(set) var range: NSRange
-    private let original: String
-    private let fieldUndo = UndoManager()
+    /// The undo step that typing adds to, until something ends it (`breakUndo`).
+    private var undoStep: CellUndoStep?
+    private let noUndo: UndoManager = {
+        let manager = UndoManager()
+        manager.disableUndoRegistration()
+        return manager
+    }()
     private var rewriting = false
     /// Set while the session changes the field itself: no snapping, no edit protection.
     private var isPerforming = false
@@ -136,6 +167,8 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
     private var typingState: TypingState?
     /// Set once the edit has ended (the field may resign after that).
     var finished = false
+    /// Set when the text was changed by anything but this session: `range` no longer says where the cell is.
+    var stale = false
 
     init(editor: MarkdownEditor, row: Int, column: Int, header: Bool, range: NSRange) {
         self.editor = editor
@@ -143,7 +176,6 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         self.column = column
         self.header = header
         self.range = range
-        original = (editor.storage.string as NSString).substring(with: range)
 
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
@@ -158,13 +190,13 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         field.delegate = self
         field.drawsBackground = false
         field.isRichText = false
-        field.allowsUndo = true
+        field.allowsUndo = false
         field.textContainerInset = .zero
         field.isVerticallyResizable = false
         field.isHorizontallyResizable = false
         field.focusRingType = .none
         field.clipsToBounds = true
-        field.string = original
+        field.string = editor.storage.mutableString.substring(with: range)
         style()
     }
 
@@ -308,12 +340,12 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
     func paste(_ markdown: String) {
         let selection = field.selectedRange()
         let text = MarkdownFormatting.cellText(markdown)
-        field.breakUndoCoalescing()
+        breakUndo()
         if !protect(selection, replacement: text) {
             let span = documentSpan(selection)
             perform(TextChange(range: span, replacement: text, selection: TextSpan(location: span.location + text.utf16.count, length: 0)))
         }
-        field.breakUndoCoalescing()
+        breakUndo()
     }
 
     // MARK: NSTextViewDelegate
@@ -329,7 +361,8 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         if let editor, editor.typingState?.caret != caret { editor.typingState = nil }
     }
 
-    func undoManager(for view: NSTextView) -> UndoManager? { fieldUndo }
+    /// Where AppKit would register the field's own undo: nowhere, as the session does it (`record`).
+    func undoManager(for view: NSTextView) -> UndoManager? { noUndo }
 
     /// A typed `|` would end the cell and a line break the row: write them as `\|` and a space.
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
@@ -341,13 +374,51 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
     }
 
     func textDidChange(_ notification: Notification) {
+        guard let editor, !finished, !stale else { return }
+        record(from: editor.storage.mutableString.substring(with: range), to: field.string)
+        write(field.string)
+    }
+
+    /// Writes the cell's text to the document and redraws the cell.
+    private func write(_ text: String) {
         guard let editor else { return }
-        let text = field.string
         editor.writeCell(self, text: text)
         range.length = (text as NSString).length
         editor.flushRestyle()
         style()
         editor.placeCellField(self)
+    }
+
+    // MARK: Undo
+
+    /// Puts an edit on the document's undo, joined with the typing before it.
+    private func record(from old: String, to new: String) {
+        guard let editor, old != new else { return }
+        let length = (new as NSString).length, deletes = length < (old as NSString).length
+        if let undoStep, undoStep.deletes == deletes {
+            undoStep.range.length = length
+            return
+        }
+        let step = CellUndoStep(range: NSRange(location: range.location, length: length), text: old, deletes: deletes)
+        editor.textView.breakUndoCoalescing()
+        editor.registerUndo(step)
+        undoStep = step
+    }
+
+    /// The next edit is an undo step of its own.
+    func breakUndo() { undoStep = nil }
+
+    /// Shows `text`, put back by undo or redo, and writes it to the document.
+    func restore(_ text: String) {
+        let old = Array(field.string.utf16), new = Array(text.utf16)
+        var suffix = 0
+        while suffix < min(old.count, new.count), old[old.count - 1 - suffix] == new[new.count - 1 - suffix] { suffix += 1 }
+        breakUndo()
+        performing {
+            field.string = text
+            write(text)
+            field.setSelectedRange(NSRange(location: HiddenRuns(storage: field.textStorage!).restingPosition(new.count - suffix), length: 0))
+        }
     }
 
     // MARK: Keys
@@ -391,6 +462,18 @@ final class TableCellSession: NSObject, NSTextViewDelegate {
         if location == length, let last = (field.string as NSString).substring(from: length - 1).first, last.isNewline { return true }
         return line.maxY >= used.maxY - 1
     }
+}
 
-    var originalText: String { original }
+/// One undo step for a cell: what undoing puts in `range`, which grows as typing joins the step.
+nonisolated final class CellUndoStep {
+    var range: NSRange
+    let text: String
+    /// The step is a run of deletions, not of typing.
+    let deletes: Bool
+
+    init(range: NSRange, text: String, deletes: Bool) {
+        self.range = range
+        self.text = text
+        self.deletes = deletes
+    }
 }

@@ -277,7 +277,87 @@ enum SelfTest {
         }
     }
 
+    /// Edits in an open table cell are edits to the document: unsaved, saved on close, undone in place, and kept in
+    /// the right cell when the file changes on disk.
+    private static func cellSafety(in folder: URL) async throws {
+        let source = "Intro\n\n| A | B |\n| --- | --- |\n| one | two |\n\nEnd\n"
+        let url = folder.appending(path: "cell-safety.md")
+        func disk() -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "missing" }
+        guard let (document, editor) = try await openLive(source, named: "cell-safety.md", in: folder) else { return }
+        func open() { _ = editor.editCell(row: (editor.string as NSString).range(of: "| one").location, column: 0) }
+        func type(_ text: String) { for c in text { editor.typeInCell(String(c)) }; endEvent() }
+        func reload(_ text: String) async throws {
+            let before = document.reloadCount
+            try Data(text.utf8).write(to: url)
+            await waitUntil(.seconds(10)) { document.reloadCount > before }
+            check("cell: a change on disk reloads", document.reloadCount > before)
+        }
+
+        // The file changes above the open cell, then loses the table.
+        open()
+        try await reload(source.replacingOccurrences(of: "Intro", with: "A longer introduction"))
+        type("X")
+        check("cell: typing after a reload stays in the cell", editor.string.contains("| oneX | two |"), editor.string.debugDescription)
+        await waitUntil(.seconds(2)) { document.isDocumentEdited }
+        check("cell: typing in an open cell marks the document edited", document.isDocumentEdited && editor.isEditingCell)
+        try await save(document)
+        check("cell: saving with the cell open saves the edit", disk().contains("| oneX |") && !document.isDocumentEdited)
+        type("Y")
+        await waitUntil(.seconds(2)) { document.isDocumentEdited }
+        check("cell: typing on after a save marks it edited again", document.isDocumentEdited)
+        document.undoManager?.undo()
+        endEvent()
+        check("cell: undo after a save goes back to what was saved", editor.string == disk() && editor.editingCell?.text == "oneX",
+              "\(editor.string.debugDescription) cell \(editor.editingCell?.text ?? "none")")
+        await waitUntil(.seconds(2)) { !document.isDocumentEdited }
+        check("cell: and the document is unedited", !document.isDocumentEdited)
+        // As the Undo command finds it.
+        document.windowControllers.first?.window?.firstResponder?.tryToPerform(Selector(("undo:")), with: nil)
+        check("cell: undo past the save", editor.editingCell?.text == "one" && editor.string.contains("| one |"), editor.string.debugDescription)
+        document.undoManager?.redo()
+        check("cell: redo in the open cell", editor.editingCell?.text == "oneX" && editor.string.contains("| oneX |"), editor.string.debugDescription)
+        endEvent()
+        try await Task.sleep(for: .milliseconds(100))
+        editor.editTable(.addRowBelow)
+        endEvent()
+        try await Task.sleep(for: .milliseconds(100))
+        type("new")
+        try await Task.sleep(for: .milliseconds(100))
+        document.undoManager?.undo()
+        endEvent()
+        try await Task.sleep(for: .milliseconds(100))
+        document.undoManager?.undo()
+        check("cell: undo goes on through table commands", editor.string == disk(), editor.string.debugDescription)
+        endEvent()
+        try await Task.sleep(for: .milliseconds(100))
+        open()
+        try await save(document)
+        try await reload("Hi\n")
+        check("cell: a reload without the table closes the cell", !editor.isEditingCell && editor.string == "Hi\n", editor.string.debugDescription)
+
+        // Undo on “Reloaded” is an edit like any other.
+        editor.restoreText(source, newline: "\n")
+        endEvent()
+        await waitUntil(.seconds(2)) { document.isDocumentEdited }
+        check("cell: undoing a reload is an edit", editor.string == source && document.isDocumentEdited)
+        document.undoManager?.undo()
+        check("cell: undoing a reload can be undone", editor.string == "Hi\n", editor.string.debugDescription)
+        document.undoManager?.redo()
+        endEvent()
+
+        // Closed without leaving the cell.
+        try await Task.sleep(for: .milliseconds(100))
+        open()
+        type("Z")
+        await waitUntil(.seconds(2)) { document.isDocumentEdited }
+        document.windowControllers.first?.window?.performClose(nil)
+        await waitUntil(.seconds(5)) { disk().contains("oneZ") }
+        check("cell: closing the window saves the open cell", disk().contains("| oneZ |"), disk().debugDescription)
+        if NSDocumentController.shared.documents.contains(document) { document.updateChangeCount(.changeCleared); document.close() }
+    }
+
     private static func live(in folder: URL) async throws {
+        try await cellSafety(in: folder)
         // Bytes: the CRLF + BOM sample opened in Live, switched both ways and saved, is unchanged.
         if let source = sample("sample-crlf-bom.md") {
             let url = folder.appending(path: "live-bytes.md")
@@ -369,8 +449,9 @@ enum SelfTest {
                     && editor.editingCell?.text.hasPrefix("`b.md` **hi** x") == true, editor.editingCell?.text ?? "none")
             editor.cellCommand(#selector(NSResponder.insertNewline(_:)))
             check("live: Return ends the cell edit", editor.editingCell == nil)
-            document.undoManager?.undo()
-            check("live: one undo takes back a cell edit", editor.string == wide, editor.string)
+            var undos = 0
+            while editor.string != wide, undos < 20, document.undoManager?.canUndo == true { document.undoManager?.undo(); undos += 1 }
+            check("live: undo takes back the cell edits", editor.string == wide, editor.string)
             document.updateChangeCount(.changeCleared)
             document.close()
         }

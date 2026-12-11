@@ -140,6 +140,8 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
     /// Set while the caret is put beside a table on purpose, so it doesn't open a cell.
     var keepCaretOutOfCells = false
     var isPlacingField = false
+    /// Set while the open cell writes to the text: any other change closes it.
+    var isWritingCell = false
     /// What the next character typed belongs to, when the text alone doesn't say (a style turned on with ⌘B).
     var typingState: TypingState?
 
@@ -305,6 +307,9 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
         // The caller clears undo; a typing run still open in the text view would keep adding to the cleared step,
         // so the next keystroke would register no undo and no change.
         textView.breakUndoCoalescing()
+        // The cell being edited closes for the change, and opens again where its row went.
+        let cell = cellSession.map { (row: lineRange(NSRange(location: $0.row, length: 0)), column: $0.column, caret: $0.field.selectedRange().location) }
+        discardCellEdit()
         storage.beginEditing()
         storage.replaceCharacters(in: replaced, with: NSAttributedString(string: replacement, attributes: theme.base))
         storage.endEditing()
@@ -320,10 +325,34 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
             let start = moved(r.location), end = moved(NSMaxRange(r))
             return NSValue(range: NSRange(location: min(start, new.count), length: max(0, min(end, new.count) - min(start, new.count))))
         }
-        textView.selectedRanges = restored
+        if let cell {
+            let row = cell.row.location >= NSMaxRange(replaced) ? cell.row.location + delta
+                : NSMaxRange(cell.row) <= replaced.location ? cell.row.location : nil
+            keepCaretOutOfCells = true
+            textView.setSelectedRange(NSRange(location: min(row ?? moved(cell.row.location), storage.length), length: 0))
+            keepCaretOutOfCells = false
+            if let row { beginCellEdit(row: row, column: cell.column, caret: cell.caret) }
+        } else {
+            textView.selectedRanges = restored
+        }
         scrollView.contentView.scroll(to: origin)
         scrollView.reflectScrolledClipView(scrollView.contentView)
         return inserted
+    }
+
+    /// Replaces the text with `newText` as an undo step.
+    public func restoreText(_ newText: String, newline: String) {
+        let old = string, oldNewline = textView.newline
+        replaceText(with: newText, newline: newline)
+        textView.undoManager?.registerUndo(withTarget: self) { $0.restoreText(old, newline: oldNewline) }
+        textView.undoManager?.setActionName("Restore")
+    }
+
+    /// What is typed next is an undo step of its own: call it when the document is saved, so the undo steps and the
+    /// saved text line up.
+    public func breakUndoCoalescing() {
+        textView.breakUndoCoalescing()
+        cellSession?.breakUndo()
     }
 
     // MARK: Mode, size and face
@@ -471,6 +500,13 @@ public final class MarkdownEditor: NSObject, NSTextViewDelegate, NSTextStorageDe
                             range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
         editGeneration += 1
+        if let cellSession, !isWritingCell, !cellSession.stale {
+            // Its place in the text may have moved. Out of the edit, so nothing lays out in the middle of it.
+            cellSession.stale = true
+            DispatchQueue.main.async { [weak self] in
+                if let self, let session = self.cellSession, session.stale { self.endCellEdit(session, caretAfterTable: false) }
+            }
+        }
         if let cursor = styleCursor, editedRange.location < cursor {
             styleCursor = max(editedRange.location, cursor + delta)
         }

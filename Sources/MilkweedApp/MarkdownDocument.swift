@@ -37,7 +37,10 @@ final class MarkdownDocument: NSDocument {
 
     nonisolated override func data(ofType typeName: String) throws -> Data {
         MainActor.assumeIsolated {
-            if let editor { markdown.text = editor.string }
+            if let editor {
+                editor.breakUndoCoalescing()
+                markdown.text = editor.string
+            }
             return markdown.data()
         }
     }
@@ -107,8 +110,7 @@ final class MarkdownDocument: NSDocument {
             askAboutDiskChange(url: url, type: type, onDisk: onDisk)
         } else {
             let previous = editor?.string
-            reload(url: url, type: type)
-            if let previous { showReloaded(undoingTo: previous) }
+            if reload(url: url, type: type), let previous { showReloaded(undoingTo: previous) }
         }
     }
 
@@ -117,9 +119,14 @@ final class MarkdownDocument: NSDocument {
     /// Counts “Changed on Disk” alerts, for the self-test.
     private(set) var diskConflictCount = 0
 
-    private func reload(url: URL, type: String) {
-        do { try revert(toContentsOf: url, ofType: type) } catch {
+    @discardableResult
+    private func reload(url: URL, type: String) -> Bool {
+        do {
+            try revert(toContentsOf: url, ofType: type)
+            return true
+        } catch {
             documentLog.error("Couldn’t reload “\(url.lastPathComponent, privacy: .public)”: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -146,14 +153,14 @@ final class MarkdownDocument: NSDocument {
         }
     }
 
-    /// “Reloaded “<name>” from disk”, with Undo putting back the text from before the reload (as an edit).
+    /// “Reloaded “<name>” from disk”, with Undo putting back the text from before the reload (as an edit, so undo brings
+    /// back what it replaced).
     private func showReloaded(undoingTo previous: String) {
         guard let controller = windowControllers.first as? MarkdownWindowController else { return }
         let newline = markdown.lineEnding.newline
         controller.showStatus(StatusMessage("Reloaded “\(displayName ?? "document")” from disk", action: .init("Undo") { [weak self] in
             guard let self, let editor = self.editor else { return }
-            _ = editor.replaceText(with: previous, newline: newline)
-            self.updateChangeCount(.changeDone)
+            editor.restoreText(previous, newline: newline)
         }))
     }
 

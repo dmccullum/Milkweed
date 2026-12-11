@@ -52,6 +52,7 @@ extension MarkdownEditor {
         if range.length == 0, range.location > location + 1, range.location < storage.length,
            (range.location - 2..<range.location).allSatisfy({ storage.mutableString.character(at: $0) == 32 }) { range.location -= 1 }
         guard range.length >= 0, NSMaxRange(range) <= storage.length else { return false }
+        textView.breakUndoCoalescing()
         let session = TableCellSession(editor: self, row: location, column: column, header: row.fragment.decoration.tableHeader, range: range)
         cellSession = session
         cellBlock = nil
@@ -66,10 +67,11 @@ extension MarkdownEditor {
         return true
     }
 
-    /// Writes the field's text over the cell's text in the document (no undo yet: the edit gets one step when it
-    /// ends).
+    /// Writes the field's text over the cell's text in the document . The session registers the undo.
     func writeCell(_ session: TableCellSession, text: String) {
-        guard NSMaxRange(session.range) <= storage.length else { return }
+        guard !session.stale, NSMaxRange(session.range) <= storage.length else { return }
+        isWritingCell = true
+        defer { isWritingCell = false }
         storage.beginEditing()
         storage.replaceCharacters(in: session.range, with: NSAttributedString(string: text, attributes: theme.base))
         storage.endEditing()
@@ -120,7 +122,7 @@ extension MarkdownEditor {
         if let fresh = gridRow(at: session.row, forcingLayout: false) { position(session, in: fresh) }
     }
 
-    /// Ends the edit: removes the field, redraws the cell, and puts one undo step for the edit on the document.
+    /// Ends the edit: removes the field and redraws the cell. What was typed is already in the document.
     func endCellEdit(_ session: TableCellSession, caretAfterTable: Bool, caret: Int? = nil) {
         guard !session.finished else { return }
         session.finished = true
@@ -133,13 +135,6 @@ extension MarkdownEditor {
         liveTheme?.editingRow = nil
         redrawTable(at: session.row, restyle: true)
 
-        let final = session.range
-        let original = session.originalText
-        if (storage.string as NSString).substring(with: final) != original {
-            textView.breakUndoCoalescing()
-            textView.undoManager?.registerUndo(withTarget: self) { $0.replaceCell(final, with: original) }
-            textView.undoManager?.setActionName("Typing")
-        }
         if caretAfterTable, let table = tableRange(containing: session.row) {
             placeCaretBeside(table, after: true)
         } else if let caret {
@@ -164,20 +159,28 @@ extension MarkdownEditor {
         if hadFocus { textView.window?.makeFirstResponder(textView) }
     }
 
-    /// Undo and redo for an edit made in a cell: swaps the cell's text back and registers the reverse.
-    func replaceCell(_ range: NSRange, with text: String) {
+    /// Puts an edit made in a cell on the document's undo.
+    func registerUndo(_ step: CellUndoStep) {
+        textView.undoManager?.registerUndo(withTarget: self) { $0.undo(step) }
+        textView.undoManager?.setActionName("Typing")
+    }
+
+    /// Undo and redo for an edit made in a cell: swaps the cell's text back, in the open cell when it's that one, and
+    /// registers the reverse.
+    private func undo(_ step: CellUndoStep) {
+        guard NSMaxRange(step.range) <= storage.length else { return }
+        let length = (step.text as NSString).length
+        registerUndo(CellUndoStep(range: NSRange(location: step.range.location, length: length),
+                                  text: storage.mutableString.substring(with: step.range), deletes: false))
+        if let cellSession, !cellSession.stale, cellSession.range == step.range { return cellSession.restore(step.text) }
         if let cellSession { endCellEdit(cellSession, caretAfterTable: false) }
-        guard NSMaxRange(range) <= storage.length else { return }
-        let old = (storage.string as NSString).substring(with: range)
         storage.beginEditing()
-        storage.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: theme.base))
+        storage.replaceCharacters(in: step.range, with: NSAttributedString(string: step.text, attributes: theme.base))
         storage.endEditing()
         flushRestyle()
-        let new = NSRange(location: range.location, length: (text as NSString).length)
-        textView.undoManager?.registerUndo(withTarget: self) { $0.replaceCell(new, with: old) }
-        keepCaretOutOfCells = true
-        textView.setSelectedRange(NSRange(location: NSMaxRange(new), length: 0))
-        keepCaretOutOfCells = false
+        // In Formatted this opens the cell.
+        textView.window?.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: step.range.location + length, length: 0))
     }
 
     /// Puts the caret on the line after the table (or before it), not in a cell.

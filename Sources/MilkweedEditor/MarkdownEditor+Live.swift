@@ -80,7 +80,12 @@ extension MarkdownEditor {
     /// Replaces text as one named undo step (“Undo Bold”), then selects `change.selection`.
     public func perform(_ change: TextChange, actionName: String) {
         if let cellSession {
-            if cellSession.perform(change) { return }
+            cellSession.breakUndo()
+            if cellSession.perform(change) {
+                cellSession.breakUndo()
+                if !change.isSelectionOnly { textView.undoManager?.setActionName(actionName) }
+                return
+            }
             endCellEdit(cellSession, caretAfterTable: false)
         }
         guard !change.isSelectionOnly else {
@@ -649,6 +654,8 @@ extension MarkdownTextView {
     }
 
     override public func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        // An edit to the page (undoing one, or Find's) closes the cell being edited, before the text under it moves.
+        if let editor, let session = editor.cellSession { editor.endCellEdit(session, caretAfterTable: false) }
         // Undo and redo put back exactly what was there; rewriting them would break the undo stack.
         let replaying = undoManager?.isUndoing == true || undoManager?.isRedoing == true
         guard !isPerformingEdit, !replaying, let editor, affectedRanges.count == 1, let strings = replacementStrings, strings.count == 1,

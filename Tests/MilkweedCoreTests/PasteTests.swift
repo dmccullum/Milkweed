@@ -76,6 +76,16 @@ import Testing
                 == "| A | B |\n| --- | --: |\n| 1 | x\\|**y** |")
     }
 
+    @Test func htmlMergedCellsAndLongLists() {
+        #expect(md("<table><tr><td colspan=2>A1</td><td>B1</td></tr><tr><td>x</td><td>y</td></tr></table>")
+                == "| A1 |  | B1 |\n| --- | --- | --- |\n| x | y |  |")
+        #expect(md("<table><tr><th>A</th><th>B</th></tr><tr><td rowspan=2>1</td><td>2</td></tr><tr><td>3</td></tr></table>")
+                == "| A | B |\n| --- | --- |\n| 1 | 2 |\n|  | 3 |")
+        #expect(md("<ol start=9223372036854775807><li>x</li></ol>") == "1. x")
+        #expect(md("<ol start=-3><li>x</li></ol>") == "1. x")
+        #expect(md("<ol start=7><li>x</li><li>y</li></ol>") == "7. x\n8. y")
+    }
+
     @Test func htmlFromWordProcessors() {
         // Google Docs wraps everything in a bold tag that isn't bold.
         #expect(md("<b style='font-weight:normal'><p><span style='font-weight:400'>a </span><span style='font-weight:700'>b</span></p></b>") == "a **b**")

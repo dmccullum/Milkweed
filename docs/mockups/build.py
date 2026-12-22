@@ -15,6 +15,7 @@ ACCENTS = {
     "Moss":  ("#4C7D0E", "#8FCC2C"),
     "Plum":  ("#8E3A80", "#D884C8"),
 }
+MODE_NAMES = {"live": "Formatted", "source": "Source", "print": "Print and PDF"}  # owner renamed Live to Formatted (2026-12-08)
 DEFAULT_ACCENT = "Moss"  # owner picked the richer Moss (2026-12-08); Plum kept for the accent comparison frame
 
 FACES = {
@@ -120,7 +121,7 @@ ICON_SHARE = '<svg class="ic" viewBox="0 0 20 20"><path d="M10 2.8v10M6.6 6.1 10
 OUTLINE = [("The Pilcrow", 1), ("How the mark changed", 2), ("In print", 2), ("Checklist", 2)]
 
 def window(mode, body, on=0, aa=None, overlay=""):
-    segs = "".join(f'<span class="{"on" if m == mode else ""}">{m}</span>' for m in ("Live", "Source"))
+    segs = "".join(f'<span class="{"on" if m == mode else ""}">{m}</span>' for m in ("Formatted", "Source"))
     items = "".join(
         f'<li class="{"l2" if lvl == 2 else ""}{" on" if i == on else ""}">{html.escape(t)}</li>'
         for i, (t, lvl) in enumerate(OUTLINE))
@@ -154,7 +155,7 @@ def page(title, css, frames):
 {frames}</body></html>
 """
 
-# ---------------------------------------------------------------- editor text (Live / Source)
+# ---------------------------------------------------------------- editor text (Formatted / Source)
 # One structure; CSS decides what each mode shows.
 #  .mk  = Markdown marker (.bm block marker, .im inline marker)
 #  .rd  = rendered stand-in for a hidden marker (bullet, checkbox, footnote number)
@@ -220,7 +221,7 @@ EDITOR_CSS = """
 .ed.col{width:34em}.source .ed.col{width:68ch}
 """
 
-# Live variants -------------------------------------------------------------
+# Formatted variants -------------------------------------------------------------
 LIVE_COMMON = """
 .live .ed .mk{display:none}
 .live .ed .src{display:none}.live .ed .ren{display:block}
@@ -230,7 +231,7 @@ LIVE_COMMON = """
 .live .ed .task{padding-left:1.6em}
 """
 LIVE_VARIANTS = {
-    # Round 2 (owner, 2026-12-08): prestructured WYSIWYG after Gruber; no Markdown markers in Live at all.
+    # Round 2 (owner, 2026-12-08): prestructured WYSIWYG after Gruber; no Markdown markers in Formatted at all.
     "A": ("Style menu", "No markers. Preset styles from a Format menu and an Aa toolbar popover, as in Notes.",
           ""),
     "B": ("Selection bar", "No markers. Selecting text shows a floating bar: style, bold, italic, code, link.",
@@ -356,7 +357,7 @@ PRINT_VARIANTS = {  # Print and PDF style (Reader mode dropped by owner 2026-12-
 .reader.vB .rd-doc tr:nth-child(even) td{background:var(--code)}
 .reader.vB .rd-doc .fn{color:var(--accent)}
 .reader.vB .rd-doc .notes{font-size:13px;color:var(--fg2);border-top:1px solid var(--rule);padding-top:8px}"""),
-    "C": ("Same as Live", "Prints exactly as Live shows the file: New York, ragged right, same scale.",
+    "C": ("Same as Formatted", "Prints exactly as Formatted shows the file: New York, ragged right, same scale.",
           """.reader.vC .rd-doc{font-family:ui-serif,'New York',serif;font-size:18px;line-height:1.6}
 .reader.vC .rd-doc h1{font-size:1.9em;line-height:1.2;font-weight:700;margin:0 0 .2em}
 .reader.vC .rd-doc .meta{color:var(--fg2);font:13px -apple-system,system-ui;margin-bottom:1em}
@@ -394,8 +395,8 @@ def build_modes():
                 else:
                     body = doc_editor(None).replace("{SELBAR}", SEL_BAR if (mode == "live" and v == "B") else "")
                     inner = (f'<div class="{mode} v{v}" style="position:absolute;inset:0">'
-                             f'{window(mode.capitalize(), body, aa=(v == "A" and mode == "live"), overlay=(AA_POPOVER if (mode == "live" and v == "A") else ""))}</div>')
-                    label = f"{mode.capitalize()} {v} · {vname}"
+                             f'{window(MODE_NAMES[mode], body, aa=(v == "A" and mode == "live"), overlay=(AA_POPOVER if (mode == "live" and v == "A") else ""))}</div>')
+                    label = f"{MODE_NAMES[mode]} {v} · {vname}"
                 sub = f"{theme.capitalize()}. {desc}" if mode != "print" else f"Letter page, 100 %. {desc}"
                 if v == "A":
                     frames += frame(main, theme, label, sub, inner)
@@ -467,8 +468,8 @@ TYPE_CSS = """
 def build_typography():
     css = accent_vars() + TYPE_CSS
     frames = ""
-    variants = (("ny", "A · New York", "Body candidate: book serif with optical sizes. Live and print."),
-                ("sf", "B · SF Pro", "Body candidate: system sans, same as the chrome. Live and print."),
+    variants = (("ny", "A · New York", "Body candidate: book serif with optical sizes. Formatted and print."),
+                ("sf", "B · SF Pro", "Body candidate: system sans, same as the chrome. Formatted and print."),
                 ("mono", "C · SF Mono", "Source mode face, shown rendered here to compare with A and B."))
     for theme in ("light", "dark"):
         for i, (key, vname, desc) in enumerate(variants):
@@ -484,7 +485,7 @@ def build_typography():
     for name, (l, d) in ACCENTS.items():
         def half(cls, a, hexlabel):
             return f'''<div class="half {cls}" style="--a:{a}"><h3>{name}</h3><div class="hex">{hexlabel}</div><div class="chip"></div>
-<div class="segd"><span>Live</span><span class="on">Source</span></div>
+<div class="segd"><span>Formatted</span><span class="on">Source</span></div>
 <p>Scribes marked them with a <mark>pilcrow</mark><span class="caret"></span>, drawn by a <a>rubricator</a>.</p><div class="ol">The Pilcrow</div></div>'''
         cards += f'<div class="acard">{half("l", l, l + " light")}{half("d", d, d + " dark")}</div>'
     note = ("Accent candidates. "
@@ -507,7 +508,7 @@ def write_design(folder, name, source, content):
     })
 
 
-# ---------------------------------------------------------------- round 3: screens (picks: Live A, Source B, Print C, New York, Moss)
+# ---------------------------------------------------------------- round 3: screens (picks: Formatted A, Source B, Print C, New York, Moss)
 
 SCREENS_CSS = """
 .swin{zoom:1.35;position:absolute;left:283px;top:110px;width:500px;border-radius:22px;background:var(--setbg);
@@ -524,7 +525,7 @@ SCREENS_CSS = """
 .pu::after{content:"";position:absolute;right:9px;top:50%;width:5px;height:5px;margin-top:-4px;border:solid var(--fg2);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
 .btn{background:var(--ctl);border-radius:7px;padding:4px 12px;box-shadow:0 0 0 .5px rgba(0,0,0,.15),0 1px 1px rgba(0,0,0,.06)}
 .seg2{display:flex;background:var(--code);border-radius:7px;padding:2px}.seg2 span{padding:3px 12px;border-radius:6px}.seg2 span.on{background:var(--ctl);box-shadow:0 1px 2px rgba(0,0,0,.15)}
-.sw{width:32px;height:19px;border-radius:999px;background:var(--accent);position:relative}.sw::after{content:"";position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff}
+.sw{width:32px;height:19px;border-radius:999px;background:var(--accent);position:relative}.sw::after{content:"";position:absolute;right:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff}.sw.off{background:rgba(120,120,128,.32)}.sw.off::after{right:auto;left:2px}
 .slider{width:150px;height:4px;border-radius:2px;background:var(--rule);position:relative}.slider i{position:absolute;left:0;top:0;bottom:0;width:45%;background:var(--accent);border-radius:2px}
 .slider b{position:absolute;left:45%;top:-8px;width:20px;height:20px;margin-left:-10px;border-radius:50%;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.2),0 1px 3px rgba(0,0,0,.25)}
 .ok{color:var(--fg2)}.ok::before{content:"✓ ";color:var(--accent);font-weight:700}
@@ -546,13 +547,12 @@ SCREENS_CSS = """
 def settings_window():
     return f"""<div class="swin"><div class="stb"><div class="lights"><i></i><i></i><i></i></div>Milkweed Settings</div><div class="body">
 <div class="grp">
- <div class="row"><div class="lbl">Open Files In</div><div class="seg2"><span class="on">Live</span><span>Source</span></div></div>
- <div class="row"><div class="lbl">Body Font<small>Live, print and export. Source always uses SF Mono.</small></div><div class="pu">New York</div></div>
+ <div class="row"><div class="lbl">Open Files In</div><div class="seg2"><span class="on">Formatted</span><span>Source</span></div></div>
+ <div class="row"><div class="lbl">Body Font<small>Formatted, print and export. Source always uses SF Mono.</small></div><div class="pu">New York</div></div>
  <div class="row"><div class="lbl">Text Size</div><div class="slider"><i></i><b></b></div></div>
 </div>
 <div class="grp">
  <div class="row"><div class="lbl">Show Outline<small>For files with two or more headings.</small></div><div class="sw"></div></div>
- <div class="row"><div class="lbl">Reload Files Changed on Disk<small>Asks first when you have unsaved edits.</small></div><div class="sw"></div></div>
 </div>
 <div class="grp">
  <div class="row"><div class="lbl">Default App for Markdown Files<small>.md, .markdown, .mdown, .mkd</small></div><div class="btn">Make Default</div></div>
@@ -564,17 +564,17 @@ def build_screens():
     empty_doc = '<div class="ed col"><div class="blk h1"><span class="caret"></span><span class="ph">Title</span></div><div class="blk p"><span class="ph">Type, or choose a style from Aa.</span></div></div>'
     for theme in ("light", "dark"):
         frames += frame(f"settings-{theme}", theme, "Settings", f"{theme.capitalize()}. One pane, so no tabs (F8); 500 wide; changes apply at once.", settings_window())
-        win = window("Live", empty_doc, aa=False).replace('<h6>Outline</h6><ul class="outline">', '<h6>Outline</h6><div class="none">Headings appear here as you add them.</div><ul class="outline" style="display:none">').replace("Field Notes.md", "Untitled").replace("1,284 words · Edited", "0 words").replace("4 headings", "")
-        frames += frame(f"new-{theme}", theme, "New document", f"{theme.capitalize()}. File ▸ New (⌘N): Live mode, caret in the placeholder title; the outline stays hidden until the file has two headings.", f'<div class="live vA empty nosb" style="position:absolute;inset:0">{win}</div>')
+        win = window("Formatted", empty_doc, aa=False).replace('<h6>Outline</h6><ul class="outline">', '<h6>Outline</h6><div class="none">Headings appear here as you add them.</div><ul class="outline" style="display:none">').replace("Field Notes.md", "Untitled").replace("1,284 words · Edited", "0 words").replace("4 headings", "")
+        frames += frame(f"new-{theme}", theme, "New document", f"{theme.capitalize()}. File ▸ New (⌘N): Formatted mode, caret in the placeholder title; the outline stays hidden until the file has two headings.", f'<div class="live vA empty nosb" style="position:absolute;inset:0">{win}</div>')
         sheet = """<div class="sheetp"><div class="row"><div class="lbl">Export As:</div><div class="fld">Field Notes.pdf</div></div>
 <div class="row"><div class="lbl">Where:</div><div class="pu" style="flex:1">Documents</div></div>
 <div class="row"><div class="lbl">Format:</div><div class="pu">PDF</div></div>
 <div class="acts"><span>Cancel</span><span class="def">Export</span></div></div>"""
         body = doc_editor(None).replace("{SELBAR}", "")
-        win = window("Live", body, aa=False, overlay='<div class="dim"></div>' + sheet)
-        frames += frame(f"export-{theme}", theme, "Export sheet", f"{theme.capitalize()}. File ▸ Export… (⌘E): save sheet on the window (F10). Format pop-up: PDF, HTML. Pages use Page Setup size and Live typography.", f'<div class="live vA" style="position:absolute;inset:0">{win}</div>')
+        win = window("Formatted", body, aa=False, overlay='<div class="dim"></div>' + sheet)
+        frames += frame(f"export-{theme}", theme, "Export sheet", f"{theme.capitalize()}. File ▸ Export… (⌘E): save sheet on the window (F10). Format pop-up: PDF, HTML. Pages use Page Setup size and Formatted typography.", f'<div class="live vA" style="position:absolute;inset:0">{win}</div>')
         cap = '<div class="capsule glass">Reloaded “Field Notes.md” from disk <a>Undo</a></div>'
-        win = window("Live", body, aa=False, overlay=cap).replace("1,284 words · Edited", "1,284 words")
+        win = window("Formatted", body, aa=False, overlay=cap).replace("1,284 words · Edited", "1,284 words")
         frames += frame(f"reload-{theme}", theme, "Changed on disk", f"{theme.capitalize()}. Another app saved the file while it had no unsaved edits; Milkweed reloads and says so in a status capsule (F12), with Undo.", f'<div class="live vA" style="position:absolute;inset:0">{win}</div>')
     return page("Milkweed screens", css, frames)
 
@@ -623,7 +623,7 @@ def build_about():
     sigB = f'<div class="pod">{seeds}</div>'
     sigC = '<div style="height:120px;position:relative">' + SEED_SVG.format(style="width:120px;position:absolute;left:50%;margin-left:-50px;top:0;transform:rotate(-3deg)") + '</div>'
     variants = [
-      ("A", "Source to Live", sigA_rest, True, "A Markdown line in Source style. Hover turns it into Live type: the markers fade and the words go bold and italic. No caption: the pointer becomes a hand over the line and the markers shimmer once when the window opens. Reduce Motion: crossfade, no shimmer.", sigA_on),
+      ("A", "Source to Formatted", sigA_rest, True, "A Markdown line in Source style. Hover turns it into Formatted type: the markers fade and the words go bold and italic. No caption: the pointer becomes a hand over the line and the markers shimmer once when the window opens. Reduce Motion: crossfade, no shimmer.", sigA_on),
       ("B", "Seed drift", sigB, True, "Five seeds bob slowly under the name, which invites a touch without a caption. Dragging through them sends them up on their silk; they drift down and settle back. Reduce Motion: no bob, they fade out and back in.", None),
       ("C", "The seed is the signature", sigC, False, "showsIcon: false: the icon's seed takes the icon's place and leans toward the pointer, like Squish's clamp. Click to let it float up and settle. Reduce Motion: no lean, click fades.", None),
     ]
